@@ -81,8 +81,11 @@ def ask(prompt: str, photo_b64: str) -> str:
     return reply["choices"][0]["message"]["content"].strip()
 
 
-def decide(photo_b64: str) -> dict:
-    """Ask the VLM whether the marker is inside the paper and which task applies."""
+def decide(photo_b64: str, context: str = "") -> dict:
+    """Ask the VLM whether the marker is inside the paper and which task applies.
+
+    context is the mapped pose in the virtual sheet, when that measurement exists.
+    """
     prompt = (
         "Look at this overhead photo of a table. There is a white paper and one yellow marker.\n"
         "A white robot arm may be in the photo. Ignore the arm and the gripper.\n"
@@ -95,6 +98,13 @@ def decide(photo_b64: str) -> dict:
         "If it is inside, task must be exactly:\n"
         f"{PUT_OUTSIDE}"
     )
+    if context:
+        prompt += (
+            "\nA geometric map of this same photo, in the virtual sheet "
+            "(0 is the center, 1 is the edge):\n"
+            f"{context}\n"
+            "Judge the photo. Use the map only when the marker is partly hidden."
+        )
     text = ask(prompt, photo_b64)
     if text.startswith("```"):
         text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()

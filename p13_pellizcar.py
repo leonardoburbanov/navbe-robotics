@@ -29,10 +29,13 @@ def _physics(model: mujoco.MjModel, data: mujoco.MjData, draw) -> None:
 
 
 def _drive(model: mujoco.MjModel, data: mujoco.MjData, velocity: np.ndarray, grip: float, steps: int, draw) -> None:
-    """Move the tip. Joint targets go to the actuators, not straight into qpos."""
-    arm_q = np.array([model.joint(name).qposadr.item() for name in ARM])
-    arm_dof = np.array([model.joint(name).dofadr.item() for name in ARM])
-    arm_j = np.array([model.joint(name).id for name in ARM])
+    """Move the tip. Wrist flex and roll stay put so the gripper does not flip."""
+    arm = ARM[:3]
+    arm_q = np.array([model.joint(name).qposadr.item() for name in arm])
+    arm_dof = np.array([model.joint(name).dofadr.item() for name in arm])
+    arm_j = np.array([model.joint(name).id for name in arm])
+    flex = float(data.qpos[model.joint("wrist_flex").qposadr.item()])
+    roll = float(data.qpos[model.joint("wrist_roll").qposadr.item()])
     site = model.site("gripperframe").id
     for _ in range(steps):
         jacp = np.zeros((3, model.nv))
@@ -42,36 +45,45 @@ def _drive(model: mujoco.MjModel, data: mujoco.MjData, velocity: np.ndarray, gri
         q = data.qpos[arm_q] + np.clip(dq * kin.DT, -kin.MAX_STEP, kin.MAX_STEP)
         low, high = model.jnt_range[arm_j].T
         q = np.clip(q, low, high)
-        q[3] = np.clip(q[3], -np.deg2rad(85.9), np.deg2rad(85.9))
-        for name, value in zip(ARM, q):
+        for name, value in zip(arm, q):
             data.ctrl[_ctrl(model, name)] = float(value)
-        data.ctrl[_ctrl(model, "wrist_roll")] = float(data.qpos[model.joint("wrist_roll").qposadr].item())
+        data.ctrl[_ctrl(model, "wrist_flex")] = flex
+        data.ctrl[_ctrl(model, "wrist_roll")] = roll
         data.ctrl[_ctrl(model, "gripper")] = grip
         _physics(model, data, draw)
 
 
-def _lift(model: mujoco.MjModel, data: mujoco.MjData, closed: float, draw) -> None:
+def _lift(model: mujoco.MjModel, data: mujoco.MjData, closed: float, draw, steps: int = 80) -> None:
     """Raise the tip while the jaw stays closed."""
-    _drive(model, data, np.array([0.0, 0.0, kin.SPEED]), closed, 80, draw)
+    _drive(model, data, np.array([0.0, 0.0, kin.SPEED]), closed, steps, draw)
 
 
-def pinch(model: mujoco.MjModel, data: mujoco.MjData, draw=None) -> None:
-    """Approach, close slowly, and lift. The marker stays up only while the pads squeeze it."""
+def pinch(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    draw=None,
+    approach: bool = True,
+    close_steps: int = 400,
+    lift_steps: int = 80,
+) -> None:
+    """Approach, close, and lift. The marker stays up only while the pads squeeze it."""
     if draw is None:
         draw = lambda: None
     model.actuator_forcerange[:] = np.array([-40.0, 40.0])
     model.actuator_forcerange[_ctrl(model, "gripper")] = np.array([-1.2, 1.2])
-    marker = data.geom("marker").xpos.copy()
-    kin._go(model, data, marker + np.array([0.0, 0.0, -0.01]), draw)
+    if approach:
+        marker = data.geom("marker").xpos.copy()
+        kin._go(model, data, marker + np.array([0.0, 0.0, -0.01]), draw)
     data.qvel[:] = 0
     _hold(model, data)
     grip = _ctrl(model, "gripper")
     low = float(model.jnt_range[model.joint("gripper").id][0])
     high = float(data.qpos[model.joint("gripper").qposadr].item())
-    for step in range(400):
-        data.ctrl[grip] = high + (low - high) * min(1.0, step / 320.0)
+    span = max(close_steps - 1, 1)
+    for step in range(close_steps):
+        data.ctrl[grip] = high + (low - high) * min(1.0, step / span)
         _physics(model, data, draw)
-    _lift(model, data, low, draw)
+    _lift(model, data, low, draw, lift_steps)
     height = float(data.geom("marker").xpos[2])
     gap = float(np.linalg.norm(data.geom("marker").xpos - data.site("gripperframe").xpos))
     assert height > 0.06, "el marcador no subio con el pellizco"
