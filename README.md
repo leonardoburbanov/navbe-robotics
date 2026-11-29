@@ -147,6 +147,8 @@ robotics-le-robot-so-101/
 ├── pyproject.toml
 ├── uv.lock
 ├── README.md
+├── .github/
+│   └── CODEOWNERS
 ├── so101/
 │   ├── calibrate.py
 │   ├── live.py
@@ -186,6 +188,20 @@ robotics-le-robot-so-101/
 ```
 
 ---
+
+## Contributing
+
+`main` and `develop` only accept pull requests. The repository owner (`@leonardoburbanov`) can bypass that and push directly.
+
+1. Start the branch from `main`.
+2. Open one pull request into `develop` and one into `main`.
+3. Both need an approving review from `@leonardoburbanov` before they can merge.
+
+```bash
+git checkout main
+git pull
+git checkout -b feat/short-name
+```
 
 ## Notes
 
