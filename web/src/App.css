@@ -1,23 +1,23 @@
 :root {
-  --blue-500: #3d6ef5;
-  --blue-400: #4f9cf0;
-  --blue-300: #5ccbe6;
-  --gradient-blue: linear-gradient(90deg, var(--blue-500), var(--blue-400) 55%, var(--blue-300));
+  --blue-500: #5266eb;
+  --blue-400: #7c8cff;
+  --blue-300: #b7c0ff;
+  --gradient-blue: linear-gradient(90deg, #5266eb, #7c8cff 60%, #9aa6ff);
 
-  --bg: #fbfbfd;
-  --surface: #f5f5f7;
-  --line: rgb(0 0 0 / 0.1);
-  --text: #1d1d1f;
-  --muted: #6e6e73;
-  --primary: #2f62e8;
+  --bg: #f3f4f8;
+  --surface: #ffffff;
+  --line: rgb(23 23 33 / 0.12);
+  --text: #171721;
+  --muted: #5c5c6e;
+  --primary: #5266eb;
   --ok: #1f9d68;
   --warn: #c43b31;
-  --tip: #3d6ef5;
+  --tip: #3d4ed8;
   --marker: #d89f0f;
   --paper: #ffffff;
-  --desk: #c5ceda;
+  --desk: #d7dce8;
   --paper-fill: #ffffff;
-  --paper-stroke: #5e6673;
+  --paper-stroke: #3a3a4a;
   --pen-fill: #f2c200;
   --pen-stroke: #8a6400;
   --pick: #1f9d68;
@@ -25,18 +25,18 @@
 }
 
 .dark {
-  --bg: #050608;
-  --surface: #0d1017;
-  --line: rgb(255 255 255 / 0.11);
-  --text: #f5f5f7;
-  --muted: #8e8e93;
-  --primary: #3d6ef5;
+  --bg: #171721;
+  --surface: #1e1e2a;
+  --line: rgb(237 237 243 / 0.14);
+  --text: #ededf3;
+  --muted: #a9a9b8;
+  --primary: #7c8cff;
   --ok: #5fd69e;
   --warn: #ff8a72;
-  --tip: #5ccbe6;
+  --tip: #9aa6ff;
   --marker: #f0b429;
-  --paper: #d9e0ea;
-  --desk: #243044;
+  --paper: #f7f8fb;
+  --desk: #12141e;
   --paper-fill: #f7f8fb;
   --paper-stroke: #c5d0de;
   --pen-fill: #f0b429;
@@ -54,9 +54,11 @@ body {
   min-height: 100vh;
   color: var(--text);
   background:
-    radial-gradient(1200px 500px at 10% -10%, color-mix(in srgb, var(--blue-500) 20%, transparent) 0%, transparent 55%),
+    radial-gradient(900px 420px at 8% -20%, color-mix(in srgb, var(--primary) 22%, transparent) 0%, transparent 58%),
     var(--bg);
-  font-family: "Geist Sans", ui-sans-serif, system-ui, sans-serif;
+  font-family: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  font-weight: 400;
+  letter-spacing: 0.01em;
 }
 
 .app {
@@ -111,11 +113,11 @@ body {
 }
 
 h1 {
-  margin: 0.2rem 0 0;
-  font-size: 1.35rem;
-  font-weight: 700;
-  line-height: 1.04;
-  letter-spacing: -0.03em;
+  margin: 0.15rem 0 0;
+  font-size: 1.55rem;
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
 }
 
 h1 span {
@@ -250,7 +252,8 @@ h1 span {
 .panel {
   border: 1px solid var(--line);
   background: var(--surface);
-  padding: 0.45rem 0.55rem 0.5rem;
+  border-radius: 10px;
+  padding: 0.5rem 0.6rem 0.55rem;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -260,10 +263,25 @@ h1 span {
   display: grid;
 }
 
+.panel h2,
+.brand,
+.dim,
+.step,
+.bar-label,
+.bar-val,
+.map-key,
+.map-label,
+.theme-toggle,
+.header-tag,
+.skeleton figcaption,
+.pill {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+
 .panel h2 {
   margin: 0 0 0.35rem;
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
   font-weight: 500;
@@ -356,7 +374,7 @@ h1 span {
 .bp-label {
   fill: var(--muted);
   font-size: 11px;
-  font-family: "Geist Sans", ui-sans-serif, system-ui, sans-serif;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
 }
 
 .skeleton figcaption {
@@ -410,10 +428,32 @@ h1 span {
   fill: var(--desk);
 }
 
+.map-lead {
+  margin: 0 0 0.35rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+
 .map-label {
   fill: var(--text);
   font-size: 11px;
-  font-family: "Geist Sans", ui-sans-serif, system-ui, sans-serif;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+.arm-trace {
+  fill: none;
+  stroke: var(--tip);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.arm-joint {
+  fill: var(--bg);
+  stroke: var(--tip);
+  stroke-width: 1.4;
 }
 
 .paper {
@@ -524,7 +564,7 @@ h1 span {
 }
 
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
 }
 
 .ok {
@@ -550,7 +590,6 @@ h1 span {
 
 .bar-label {
   color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .bar-track {

@@ -126,7 +126,8 @@ export default function App() {
           </section>
 
           <section className="panel map-panel">
-            <h2>mapa XY</h2>
+            <h2>mapa de la mesa</h2>
+            <p className="map-lead">Vista cenital, en metros. La pinza agarra el resaltador y lo deja dentro de la hoja.</p>
             <MapSvg state={state} />
           </section>
         </div>
@@ -197,9 +198,9 @@ function MapKey() {
     <ul className="map-key" aria-label="leyenda del mapa">
       <li><i className="swatch sheet" /> hoja</li>
       <li><i className="swatch pen" /> resaltador</li>
-      <li><i className="swatch pick" /> toma</li>
-      <li><i className="swatch drop" /> suelta</li>
-      <li><i className="swatch tip" /> punta</li>
+      <li><i className="swatch pick" /> dónde agarra</li>
+      <li><i className="swatch drop" /> dónde suelta</li>
+      <li><i className="swatch tip" /> punta de la pinza</li>
     </ul>
   );
 }
@@ -210,21 +211,27 @@ function MapSvg({ state }: { state: LiveState }) {
   if (!paper) {
     return (
       <div className="map-block">
-        <svg viewBox="0 0 320 200" className="map" role="img" aria-label="mapa de muestra">
+        <svg viewBox="0 0 320 200" className="map" role="img" aria-label="mapa de muestra de la mesa">
           <rect width="320" height="200" className="desk" />
-          <rect x="54" y="36" width="150" height="108" className="paper" />
-          <text x="62" y="52" className="map-label">hoja</text>
-          <g transform="rotate(18 232 78)">
-            <rect x="220" y="40" width="18" height="72" rx="3" className="marker" />
-            <rect x="220" y="40" width="18" height="12" className="pen-cap" />
+          <rect x="28" y="72" width="128" height="92" className="paper" />
+          <text x="36" y="88" className="map-label">hoja</text>
+          <g className="arm-trace">
+            <circle cx="168" cy="16" r="5" className="arm-joint" />
+            <line x1="168" y1="16" x2="196" y2="48" />
+            <circle cx="196" cy="48" r="3.5" className="arm-joint" />
+            <line x1="196" y1="48" x2="168" y2="78" />
           </g>
-          <text x="198" y="132" className="map-label">resaltador</text>
-          <circle cx="236" cy="58" r="5" className="dot pick" />
-          <text x="246" y="62" className="map-label">toma</text>
-          <circle cx="120" cy="96" r="5" className="dot drop" />
-          <text x="130" y="100" className="map-label">suelta</text>
-          <circle cx="150" cy="22" r="4" className="dot tip" />
-          <text x="160" y="26" className="map-label">punta</text>
+          <circle cx="168" cy="78" r="4.5" className="dot tip" />
+          <text x="178" y="74" className="map-label">pinza</text>
+          <g transform="rotate(16 250 108)">
+            <rect x="240" y="74" width="16" height="68" rx="3" className="marker" />
+            <rect x="240" y="74" width="16" height="12" className="pen-cap" />
+          </g>
+          <text x="214" y="162" className="map-label">resaltador</text>
+          <circle cx="252" cy="96" r="5" className="dot pick" />
+          <text x="262" y="100" className="map-label">agarra</text>
+          <circle cx="92" cy="124" r="5" className="dot drop" />
+          <text x="102" y="128" className="map-label">suelta</text>
         </svg>
         <MapKey />
       </div>
@@ -267,7 +274,12 @@ function MapSvg({ state }: { state: LiveState }) {
         {marker && <circle cx={sx(marker[0])} cy={sy(marker[1])} r="4" className="dot marker-dot" />}
         {pick && <circle cx={sx(pick[0])} cy={sy(pick[1])} r="5" className="dot pick" />}
         {drop && <circle cx={sx(drop[0])} cy={sy(drop[1])} r="5" className="dot drop" />}
-        {tip && <circle cx={sx(tip[0])} cy={sy(tip[1])} r="4" className="dot tip" />}
+        {tip && (
+          <>
+            <line x1="160" y1="8" x2={sx(tip[0])} y2={sy(tip[1])} className="arm-trace" />
+            <circle cx={sx(tip[0])} cy={sy(tip[1])} r="4" className="dot tip" />
+          </>
+        )}
       </svg>
       <MapKey />
     </div>
