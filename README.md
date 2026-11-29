@@ -146,6 +146,7 @@ robotics-le-robot-so-101/
 ├── .python-version
 ├── pyproject.toml
 ├── uv.lock
+├── LICENSE
 ├── README.md
 ├── .github/
 │   └── CODEOWNERS
@@ -188,6 +189,21 @@ robotics-le-robot-so-101/
 ```
 
 ---
+
+## License
+
+Copyright 2026 Leonardo Burbano.
+
+The source is public under the [PolyForm Noncommercial License 1.0.0](LICENSE). That license does not transfer commercial rights. Copyright stays with the owner.
+
+| Use | Permission |
+| --- | --- |
+| Read, study, modify, and share for a noncommercial purpose | Allowed |
+| Personal research, experiments, hobby projects | Allowed |
+| Use by schools, charities, public research, or government | Allowed |
+| Sell the software, ship it in a paid product, or any other commercial use | Not allowed without a separate license from the copyright holder |
+
+A commercial use needs written permission from [@leonardoburbanov](https://github.com/leonardoburbanov). This is a source-available license. It is not an OSI open-source license, because those licenses must allow commercial use.
 
 ## Contributing
 
