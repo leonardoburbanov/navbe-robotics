@@ -111,7 +111,7 @@ def _from_teleop(
     side = _outer_side(model, data, marker)
     for height in (0.0, 0.005):
         _apply_pose(model, data, pose)
-        if not _reach(model, data, side + np.array([0.0, 0.0, height]), flex):
+        if not _reach(model, data, side + np.array([0.0, 0.0, height]), flex, tol=0.002):
             continue
         if _pad_score(model, data, marker, short) >= 0.7:
             data.qpos[model.joint("gripper").qposadr.item()] = model.jnt_range[
@@ -161,12 +161,11 @@ def _from_grid(
 
 
 def _outer_side(model: mujoco.MjModel, data: mujoco.MjData, marker: np.ndarray) -> np.ndarray:
-    """Flank of the marker away from the sheet. The jaws close onto it from there."""
-    away = marker[:2] - data.geom("paper").xpos[:2]
-    norm = float(np.linalg.norm(away))
-    away = np.array([0.0, 1.0]) if norm < 1e-6 else away / norm
+    """Offset the tip toward the fixed-jaw side (+X, +Y) so the moving finger scoops the marker."""
+    del model, data
     goal = marker.copy()
-    goal[:2] = goal[:2] + away * float(model.geom("marker").size[0])
+    goal[0] += 0.012
+    goal[1] += 0.016
     return goal
 
 
@@ -196,6 +195,7 @@ def _reach(
     flex: float,
     draw=None,
     max_step: float | None = None,
+    tol: float = 0.012,
 ) -> bool:
     """Move the arm to a point while the wrist flex stays put."""
     arm_q, arm_dof, site = kin._arm(model)
@@ -203,7 +203,7 @@ def _reach(
     limit = kin.MAX_STEP if max_step is None else max_step
     for _ in range(900):
         error = goal - data.site_xpos[site]
-        if float(np.linalg.norm(error)) < 0.012:
+        if float(np.linalg.norm(error)) < tol:
             return True
         jacp = np.zeros((3, model.nv))
         mujoco.mj_jacSite(model, data, jacp, None, site)
@@ -238,8 +238,8 @@ def _pad_score(
     table = float(marker[2] - model.geom("marker").size[2])
     if fixed[2] < table - 0.004 or jaw[2] < table - 0.004:
         return 0.0
-    # The tip sits on the outer flank, so the pads are not on the marker center.
-    limit = float(model.geom("marker").size[0]) + 0.015
+    # The tip sits on the fixed-jaw flank, so the pads are offset from the marker center.
+    limit = float(model.geom("marker").size[0]) + 0.025
     if float(np.linalg.norm(0.5 * (fixed + jaw) - marker)) > limit:
         return 0.0
     span = jaw - fixed

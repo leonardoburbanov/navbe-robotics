@@ -96,6 +96,13 @@ def put_calibrated(
     yaw = float(np.arctan2(xy[1, 1] - xy[0, 1], xy[1, 0] - xy[0, 0]))
     # Marker box long side is local +Y in the default geom.
     yaw = yaw - np.pi / 2.0
+    # Real marker is at least 2.7 x 11.7 cm; grow the sim box if the photo is larger.
+    box_xy = pixel_to_xy(calib["H"], cv2.boxPoints(marker))
+    half_x = 0.5 * float(np.linalg.norm(box_xy[0] - box_xy[1]))
+    half_y = 0.5 * float(np.linalg.norm(box_xy[1] - box_xy[2]))
+    short_half, long_half = sorted((half_x, half_y))
+    model.geom("marker").size[0] = max(0.0135, short_half)
+    model.geom("marker").size[1] = max(0.0585, long_half)
     z = z_table + float(model.geom("marker").size[2])
     free = model.joint("marker_free").qposadr.item()
     data.qpos[free : free + 7] = [
@@ -188,17 +195,24 @@ def _paper_rect(hsv: np.ndarray) -> cv2.typing.RotatedRect:
 
 
 def _marker_rect(hsv: np.ndarray) -> cv2.typing.RotatedRect:
-    """Largest yellow body, plus blue caps that touch that yellow.
+    """Largest yellow body, plus whole blue caps that touch that yellow.
 
-    The sheet reads as blue under this camera, so blue alone is not the marker.
+    The sheet reads as pale blue, so only saturated blue near the yellow body
+    counts as a cap; each matching contour is kept whole so the ends are not cut.
     """
     hue, sat, val = cv2.split(hsv)
     yellow = ((hue >= 18) & (hue <= 45) & (sat >= 80) & (val >= 150)).astype(np.uint8) * 255
-    blue = (hue >= 90) & (hue <= 140) & (sat >= 80) & (val >= 80)
+    blue = ((hue >= 90) & (hue <= 140) & (sat >= 90) & (val >= 50)).astype(np.uint8) * 255
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
     near = cv2.dilate(yellow, kernel, iterations=2)
-    mask = yellow | ((blue & (near > 0)).astype(np.uint8) * 255)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    blue_contours, _ = cv2.findContours(blue, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    caps = np.zeros_like(yellow)
+    for contour in blue_contours:
+        if cv2.contourArea(contour) >= 4000:
+            continue
+        if np.any(near[contour[:, 0, 1], contour[:, 0, 0]] > 0):
+            cv2.drawContours(caps, [contour], 0, 255, -1)
+    mask = cv2.morphologyEx(yellow | caps, cv2.MORPH_CLOSE, kernel, iterations=2)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     contours = [c for c in contours if cv2.contourArea(c) > 400]
