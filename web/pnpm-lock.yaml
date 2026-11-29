@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@fontsource/geist-sans':
+        specifier: ^5.3.0
+        version: 5.3.0
       katex:
         specifier: ^0.19.1
         version: 0.19.1
@@ -47,6 +50,9 @@ importers:
         version: 8.4.0(@types/node@26.6.11)
 
 packages:
+
+  '@fontsource/geist-sans@5.3.0':
+    resolution: {integrity: sha512-AmG7cE1AvE4NHROPaOl1sN+a02cB5xy6pA/ZV76HXqWTCsJTV2SCBc9DTFHfJqnVOODm7HhXIYtUIb75NP5QXQ==}
 
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
@@ -673,6 +679,8 @@ packages:
         optional: true
 
 snapshots:
+
+  '@fontsource/geist-sans@5.3.0': {}
 
   '@oxc-project/types@0.160.0': {}
 

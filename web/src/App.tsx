@@ -1,7 +1,9 @@
 import "katex/dist/katex.min.css";
+import { useEffect, useState } from "react";
 import { InlineMath, BlockMath } from "react-katex";
 import { useLive } from "./useLive";
 import type { LiveState } from "./types";
+import skeletonSim from "./assets/skeleton-sim.jpg";
 import "./App.css";
 
 const STAGE_LABELS: Record<string, string> = {
@@ -24,21 +26,59 @@ const JOINT_ORDER = [
   "gripper.pos",
 ];
 
+/** Parked follower pose from so101.park.REST, shown until live joints arrive. */
+const REST_SAMPLE: Record<string, number> = {
+  "shoulder_pan.pos": 1.5,
+  "shoulder_lift.pos": -104,
+  "elbow_flex.pos": 96.8,
+  "wrist_flex.pos": 73.1,
+  "wrist_roll.pos": 0.4,
+  "gripper.pos": 42.8,
+};
+
+type Theme = "light" | "dark";
+
 export default function App() {
   const { state, connected } = useLive();
+  const [theme, setTheme] = useState<Theme>(() => {
+    const fromClass = document.documentElement.classList.contains("dark");
+    return fromClass ? "dark" : "light";
+  });
   const stages = state.stages ?? Object.keys(STAGE_LABELS).filter((k) => k !== "idle");
   const active = state.stage ?? "idle";
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    window.localStorage.setItem("theme", theme);
+  }, [theme]);
 
   return (
     <div className="app">
       <header className="top">
         <div>
-          <p className="brand">SO-101</p>
-          <h1>ciclo del marcador</h1>
+          <p className="brand">SO-101 · LeRobot</p>
+          <h1>
+            ciclo del <span>resaltador</span>
+          </h1>
+          <p className="mission">tarea: recoger el resaltador amarillo y dejarlo dentro de la hoja</p>
+          <div className="header-tags" aria-label="terminología">
+            <span className="header-tag">resaltador</span>
+            <span className="header-tag">marcatextos</span>
+          </div>
         </div>
-        <div className={`pill ${connected ? "on" : "off"}`}>
-          {connected ? "en vivo" : "sin socket"}
-          {state.demo ? " · demo" : ""}
+        <div className="top-actions">
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+            aria-label={`cambiar a modo ${theme === "light" ? "oscuro" : "claro"}`}
+          >
+            {theme === "light" ? "dark" : "light"}
+          </button>
+          <div className={`pill ${connected ? "on" : "off"}`}>
+            {connected ? "en vivo" : "sin socket"}
+            {state.demo ? " · demo" : ""}
+          </div>
         </div>
       </header>
 
@@ -52,36 +92,46 @@ export default function App() {
 
       <p className="status">{state.message ?? "—"}</p>
 
-      <main className="grid">
-        <section className="panel">
-          <h2>foto real</h2>
-          {state.photo_jpeg ? (
-            <img src={`data:image/jpeg;base64,${state.photo_jpeg}`} alt="foto anotada" />
-          ) : (
-            <div className="empty">sin foto todavía</div>
-          )}
+      <main className="monitor">
+        <section className="panel photo-panel">
+          <h2>foto real <span className="dim">640×480</span></h2>
+          <div className="frame">
+            {state.photo_jpeg ? (
+              <img src={`data:image/jpeg;base64,${state.photo_jpeg}`} alt="foto anotada" />
+            ) : (
+              <Blueprint />
+            )}
+          </div>
         </section>
 
-        <section className="panel">
-          <h2>MuJoCo overhead</h2>
-          {state.sim_jpeg ? (
-            <img src={`data:image/jpeg;base64,${state.sim_jpeg}`} alt="render del gemelo" />
-          ) : (
-            <div className="empty">sin render todavía</div>
-          )}
+        <section className="panel sim-panel">
+          <h2>MuJoCo <span className="dim">640×480</span></h2>
+          <div className="frame">
+            {state.sim_jpeg ? (
+              <img src={`data:image/jpeg;base64,${state.sim_jpeg}`} alt="render del gemelo" />
+            ) : (
+              <SkeletonShot
+                src={skeletonSim}
+                alt="muestra del gemelo MuJoCo"
+                caption="render MuJoCo"
+              />
+            )}
+          </div>
         </section>
 
-        <section className="panel">
-          <h2>mapa XY</h2>
-          <MapSvg state={state} />
-        </section>
+        <div className="side">
+          <section className="panel formula-panel formula">
+            <h2>fórmula de la etapa</h2>
+            <Formula state={state} />
+          </section>
 
-        <section className="panel formula">
-          <h2>fórmula de la etapa</h2>
-          <Formula state={state} />
-        </section>
+          <section className="panel map-panel">
+            <h2>mapa XY</h2>
+            <MapSvg state={state} />
+          </section>
+        </div>
 
-        <section className="panel wide">
+        <section className="panel joints-panel">
           <h2>articulaciones</h2>
           <Joints state={state} />
           <EaseCurve s={state.s ?? 0} />
@@ -91,10 +141,95 @@ export default function App() {
   );
 }
 
+function Blueprint() {
+  return (
+    <figure className="skeleton plano">
+      <svg viewBox="0 0 360 270" className="blueprint" preserveAspectRatio="xMidYMid meet" role="img" aria-label="plano cenital de la hoja y el resaltador">
+        <defs>
+          <pattern id="bp-grid" width="18" height="18" patternUnits="userSpaceOnUse">
+            <path d="M 18 0 L 0 0 0 18" className="bp-grid" />
+          </pattern>
+        </defs>
+        <rect width="360" height="270" className="bp-sheet" />
+        <rect width="360" height="270" fill="url(#bp-grid)" />
+        <text x="16" y="22" className="bp-label">cenital · índice 0</text>
+        <rect x="108" y="62" width="148" height="112" className="bp-paper" />
+        <text x="116" y="78" className="bp-label">hoja</text>
+        <g transform="rotate(24 286 108)">
+          <rect x="274" y="72" width="20" height="86" rx="3" className="bp-pen" />
+          <rect x="274" y="72" width="20" height="12" className="bp-pen-cap" />
+        </g>
+        <text x="248" y="196" className="bp-label">resaltador</text>
+        <g className="bp-arm">
+          <circle cx="182" cy="36" r="9" />
+          <line x1="182" y1="36" x2="154" y2="86" />
+          <circle cx="154" cy="86" r="4" />
+          <line x1="154" y1="86" x2="196" y2="124" />
+          <circle cx="196" cy="124" r="3.5" />
+        </g>
+        <line x1="108" y1="192" x2="256" y2="192" className="bp-dim" />
+        <text x="162" y="208" className="bp-label">21 cm</text>
+      </svg>
+      <figcaption>plano · cámara 0</figcaption>
+    </figure>
+  );
+}
+
+function SkeletonShot({
+  src,
+  alt,
+  caption,
+}: {
+  src: string;
+  alt: string;
+  caption: string;
+}) {
+  return (
+    <figure className="skeleton">
+      <img src={src} alt={alt} />
+      <figcaption>{caption}</figcaption>
+    </figure>
+  );
+}
+
+function MapKey() {
+  return (
+    <ul className="map-key" aria-label="leyenda del mapa">
+      <li><i className="swatch sheet" /> hoja</li>
+      <li><i className="swatch pen" /> resaltador</li>
+      <li><i className="swatch pick" /> toma</li>
+      <li><i className="swatch drop" /> suelta</li>
+      <li><i className="swatch tip" /> punta</li>
+    </ul>
+  );
+}
+
 function MapSvg({ state }: { state: LiveState }) {
   const paper = state.paper_xy;
   const half = state.paper_half ?? [0.105, 0.075];
-  if (!paper) return <div className="empty">esperando mapa</div>;
+  if (!paper) {
+    return (
+      <div className="map-block">
+        <svg viewBox="0 0 320 200" className="map" role="img" aria-label="mapa de muestra">
+          <rect width="320" height="200" className="desk" />
+          <rect x="54" y="36" width="150" height="108" className="paper" />
+          <text x="62" y="52" className="map-label">hoja</text>
+          <g transform="rotate(18 232 78)">
+            <rect x="220" y="40" width="18" height="72" rx="3" className="marker" />
+            <rect x="220" y="40" width="18" height="12" className="pen-cap" />
+          </g>
+          <text x="198" y="132" className="map-label">resaltador</text>
+          <circle cx="236" cy="58" r="5" className="dot pick" />
+          <text x="246" y="62" className="map-label">toma</text>
+          <circle cx="120" cy="96" r="5" className="dot drop" />
+          <text x="130" y="100" className="map-label">suelta</text>
+          <circle cx="150" cy="22" r="4" className="dot tip" />
+          <text x="160" y="26" className="map-label">punta</text>
+        </svg>
+        <MapKey />
+      </div>
+    );
+  }
 
   const pad = 0.04;
   const minX = paper[0] - half[0] - pad;
@@ -103,8 +238,8 @@ function MapSvg({ state }: { state: LiveState }) {
   const maxY = paper[1] + half[1] + pad;
   const w = maxX - minX;
   const h = maxY - minY;
-  const sx = (x: number) => ((x - minX) / w) * 320;
-  const sy = (y: number) => ((maxY - y) / h) * 240;
+  const sx = (x: number) => 8 + ((x - minX) / w) * 304;
+  const sy = (y: number) => 8 + ((maxY - y) / h) * 184;
 
   const corners = state.marker_corners ?? [];
   const pick = state.plan?.pick_xy;
@@ -113,30 +248,29 @@ function MapSvg({ state }: { state: LiveState }) {
   const marker = state.marker_xy;
 
   return (
-    <svg viewBox="0 0 320 240" className="map" role="img" aria-label="mapa de la mesa">
-      <rect
-        x={sx(paper[0] - half[0])}
-        y={sy(paper[1] + half[1])}
-        width={(2 * half[0]) / w * 320}
-        height={(2 * half[1]) / h * 240}
-        className="paper"
-      />
-      {corners.length === 4 && (
-        <polygon
-          points={corners.map((c) => `${sx(c[0])},${sy(c[1])}`).join(" ")}
-          className="marker"
+    <div className="map-block">
+      <svg viewBox="0 0 320 200" className="map" role="img" aria-label="mapa de la mesa">
+        <rect width="320" height="200" className="desk" />
+        <rect
+          x={sx(paper[0] - half[0])}
+          y={sy(paper[1] + half[1])}
+          width={(2 * half[0]) / w * 304}
+          height={(2 * half[1]) / h * 184}
+          className="paper"
         />
-      )}
-      {marker && <circle cx={sx(marker[0])} cy={sy(marker[1])} r="4" className="dot marker-dot" />}
-      {pick && <circle cx={sx(pick[0])} cy={sy(pick[1])} r="5" className="dot pick" />}
-      {drop && <circle cx={sx(drop[0])} cy={sy(drop[1])} r="5" className="dot drop" />}
-      {tip && <circle cx={sx(tip[0])} cy={sy(tip[1])} r="4" className="dot tip" />}
-      <g className="legend">
-        <text x="8" y="16">hoja</text>
-        <text x="8" y="32" className="t-marker">marcador</text>
-        <text x="8" y="48" className="t-tip">punta</text>
-      </g>
-    </svg>
+        {corners.length === 4 && (
+          <polygon
+            points={corners.map((c) => `${sx(c[0])},${sy(c[1])}`).join(" ")}
+            className="marker"
+          />
+        )}
+        {marker && <circle cx={sx(marker[0])} cy={sy(marker[1])} r="4" className="dot marker-dot" />}
+        {pick && <circle cx={sx(pick[0])} cy={sy(pick[1])} r="5" className="dot pick" />}
+        {drop && <circle cx={sx(drop[0])} cy={sy(drop[1])} r="5" className="dot drop" />}
+        {tip && <circle cx={sx(tip[0])} cy={sy(tip[1])} r="4" className="dot tip" />}
+      </svg>
+      <MapKey />
+    </div>
   );
 }
 
@@ -173,7 +307,7 @@ function Formula({ state }: { state: LiveState }) {
           <InlineMath math={`(${fmt(hx)},\\,${fmt(hy)})`} />
         </p>
         <p className={state.inside ? "ok" : "warn"}>
-          {state.inside ? "todo el marcador está dentro" : "alguna esquina queda fuera"}
+          {state.inside ? "todo el resaltador está dentro" : "alguna esquina queda fuera"}
         </p>
       </div>
     );
@@ -235,19 +369,28 @@ function Formula({ state }: { state: LiveState }) {
 
   return (
     <div>
-      <p>Esperando el ciclo.</p>
-      <p className="muted mono">
-        uv run python -m so101.watch --demo
-      </p>
+      <BlockMath math={String.raw`\begin{bmatrix}x\\y\\1\end{bmatrix}\propto H\begin{bmatrix}u\\v\\1\end{bmatrix}`} />
+      <p className="muted">muestra · homografía de la etapa</p>
     </div>
   );
 }
 
 function Joints({ state }: { state: LiveState }) {
   const joints = state.joints;
-  if (!joints) return <div className="empty">sin objetivos articulares</div>;
+  if (!joints) {
+    return (
+      <div>
+        <JointBars joints={REST_SAMPLE} sample />
+        <p className="muted skeleton-note">muestra · pose de reposo del follower</p>
+      </div>
+    );
+  }
+  return <JointBars joints={joints} />;
+}
+
+function JointBars({ joints, sample = false }: { joints: Record<string, number>; sample?: boolean }) {
   return (
-    <div className="bars">
+    <div className={sample ? "bars sample" : "bars"}>
       {JOINT_ORDER.map((key) => {
         const value = joints[key] ?? 0;
         const isGrip = key.startsWith("gripper");
