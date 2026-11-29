@@ -57,8 +57,8 @@ def track(model: mujoco.MjModel, data: mujoco.MjData) -> list[dict[str, float]]:
     q_hover_pick_closed = q_hover_pick_open.copy()
     q_hover_pick_closed[grip_i] = closed
 
-    # Compensate the tip-to-marker offset measured in trials so the marker lands on paper center.
-    drop_xy = paper[:2] + np.array([0.035, 0.010])
+    # Tip-to-marker offset from trials, without the overshoot that pushed the blue end off.
+    drop_xy = paper[:2] + np.array([0.015, 0.012])
     cruise_z = float(paper[2]) + 0.06
     place_z = float(paper[2]) + 0.008
 

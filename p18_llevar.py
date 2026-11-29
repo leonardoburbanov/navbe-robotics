@@ -84,7 +84,8 @@ def _covered(model: mujoco.MjModel, data: mujoco.MjData) -> bool:
     paper = data.geom("paper").xpos
     half = model.geom("paper").size[:2]
     center = data.geom("marker").xpos
-    if not (0.005 < center[2] < 0.03):
+    # Calibrated table sits below z=0; compare to the paper height, not the old floor.
+    if abs(float(center[2] - paper[2])) > 0.03:
         return False
     rotation = data.geom("marker").xmat.reshape(3, 3)
     hx, hy = model.geom("marker").size[:2]
