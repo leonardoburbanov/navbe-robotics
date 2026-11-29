@@ -1,14 +1,12 @@
 [project]
 name = "robotics-le-robot-so-101"
 version = "0.1.0"
-description = "Add your description here"
+description = "SO-101 marker watch cycle with MuJoCo twin and live web viewer"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.165.0",
-    "ipykernel>=7.4.0",
-    "lerobot[dataset,serial-motors,smolvla]>=0.7.0",
-    "mediapipe>=1.2.3",
+    "lerobot[serial-motors]>=0.7.0",
     "mujoco>=4.0.1",
     "pygame>=2.6.1",
     "pyserial>=3.5",

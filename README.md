@@ -1,73 +1,194 @@
-# SO-101 · ciclo del marcador
+# SO-101 Marker Watch Cycle
 
-Vigila una hoja blanca con un marcador amarillo. Si el marcador está fuera, el follower lo devuelve. Un visor Vite muestra la foto, el gemelo MuJoCo y las fórmulas en vivo.
+Control local para SO-101 que observa una hoja blanca con una camara cenital, decide si el marcador amarillo esta dentro o fuera, y ejecuta una trayectoria suave para devolverlo dentro de la hoja cuando corresponde.
 
-## Requisitos
+---
 
-- Python 3.13, [uv](https://docs.astral.sh/uv/)
-- Node.js y [pnpm](https://pnpm.io/)
-- Windows: follower en `COM4`, leader en `COM3`, cámara cenital en el índice `1`
+## What This Repository Includes
 
-## Instalación
+| Component | Purpose |
+| --- | --- |
+| Python cycle (`so101/`) | Camera capture, homography mapping, geometric inside/outside check, robot motion playback |
+| MuJoCo twin (`Simulation/SO101/`) | Visual twin used to plan and render the movement |
+| Live viewer (`web/`) | React + Vite UI showing real photo, MuJoCo render, XY map, formulas and stages |
+| Local run artifacts (`data/`, ignored by git) | Calibration, grasp pose, and recorded trials |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  overheadCam[OverheadCameraIndex0] --> watchCycle[so101.watch]
+  followerRobot[SO101FollowerCOM4] --> watchCycle
+  watchCycle --> tableMap[so101.table]
+  tableMap --> twin[MuJoCoTwin]
+  twin --> motionPlan[so101.motion]
+  watchCycle --> vlm[OpenRouterVLM]
+  vlm --> decision[TaskDecision]
+  decision --> motionPlan
+  motionPlan --> followerRobot
+  watchCycle --> liveBus[so101.liveWs8765]
+  liveBus --> webViewer[ViteReactViewer5173]
+```
+
+---
+
+## Prerequisites
+
+| Requirement | Notes |
+| --- | --- |
+| Windows | Project is configured and tested on Windows |
+| Python 3.13 | Defined in `.python-version` |
+| [uv](https://docs.astral.sh/uv/) | Python package and environment manager |
+| Node.js + [pnpm](https://pnpm.io/) | Frontend viewer |
+| Follower arm on `COM4` | Required for `so101.watch`, `so101.park`, `so101.calibrate` |
+| Leader arm on `COM3` | Required only for `so101.teach` |
+| Overhead camera at index `0` | Index `1` was OBS virtual camera in this setup |
+| OpenRouter API key | Required for real cycle task decision |
+
+---
+
+## Quick Start
+
+### 1) Install dependencies
+
+From repository root:
 
 ```bash
 uv sync
 ```
 
-Crea un `.env` en la raíz (solo hace falta para el ciclo real):
-
-```text
-OPENROUTER_API_KEY=...
-```
-
-Visor:
+Install frontend dependencies:
 
 ```bash
 cd web
 pnpm install
+cd ..
 ```
 
-## Una vez: calibrar y guardar el agarre
+### 2) Configure environment
+
+Create `.env` from `.env.example` in repository root:
+
+```text
+OPENROUTER_API_KEY=your_key_here
+```
+
+### 3) One-time robot setup
+
+Run calibration and teach grasp once (or when hardware/camera setup changes):
 
 ```bash
 uv run python -m so101.calibrate
 uv run python -m so101.teach
 ```
 
-- `calibrate` — toca las cuatro esquinas de la hoja con la punta y haz clic en las mismas en la foto. Guarda `data/table_calib.npz`.
-- `teach` — mueve el leader hasta un agarre vertical y pulsa Enter. Guarda `data/grasp_pose.json`.
+What these commands generate:
 
-Para aparcar el brazo y soltar torque:
+- `data/table_calib.npz`: camera-to-table homography and table height.
+- `data/grasp_pose.json`: operator-provided grasp seed pose.
 
-```bash
-uv run python -m so101.park
-```
+### 4) Run the live cycle
 
-## Ciclo + visor
-
-Dos terminales:
+Terminal A (backend cycle + websocket):
 
 ```bash
 uv run python -m so101.watch
 ```
+
+Terminal B (viewer):
 
 ```bash
 cd web
 pnpm dev
 ```
 
-Abre [http://127.0.0.1:5173/](http://127.0.0.1:5173/). El feed vive en `ws://127.0.0.1:8765/ws`.
+Open:
 
-Sin cámara ni servos, reproduce el último ensayo:
+- Viewer: [http://127.0.0.1:5173/](http://127.0.0.1:5173/)
+- Live state API: [http://127.0.0.1:8765/state](http://127.0.0.1:8765/state)
+- WebSocket feed: `ws://127.0.0.1:8765/ws`
+
+### 5) Demo mode (no camera, no servos)
+
+Replay the newest trial:
 
 ```bash
 uv run python -m so101.watch --demo
 ```
 
-## Layout
+### 6) Park robot safely
 
-- `so101/` — ciclo actual (cámara, mapa, motion, WebSocket)
-- `web/` — visor React
-- `Simulation/` — MJCF del brazo
-- `data/` — calibración, pose de agarre y trials (local, ignorado por git)
-- `archive/` — scripts de exploración; no entran en el ciclo
+```bash
+uv run python -m so101.park
+```
+
+---
+
+## Command Reference
+
+| Command | Purpose |
+| --- | --- |
+| `uv run python -m so101.calibrate` | Capture 4 physical corners + 4 pixel clicks and save homography |
+| `uv run python -m so101.teach` | Save grasp seed pose using leader arm |
+| `uv run python -m so101.watch` | Run full live cycle (camera + VLM + motion + websocket) |
+| `uv run python -m so101.watch --demo` | Replay latest saved trajectory without hardware |
+| `uv run python -m so101.park` | Move follower to rest pose and release torque |
+
+---
+
+## Repository Structure
+
+```text
+robotics-le-robot-so-101/
+├── .env.example
+├── .python-version
+├── pyproject.toml
+├── uv.lock
+├── README.md
+├── so101/
+│   ├── calibrate.py
+│   ├── live.py
+│   ├── motion.py
+│   ├── park.py
+│   ├── paths.py
+│   ├── see.py
+│   ├── table.py
+│   ├── teach.py
+│   └── watch.py
+├── Simulation/
+│   └── SO101/
+│       ├── scene.xml
+│       ├── so101_new_calib.xml
+│       ├── so101_new_calib.urdf
+│       ├── joints_properties.xml
+│       └── assets/
+├── web/
+│   ├── index.html
+│   ├── package.json
+│   ├── pnpm-lock.yaml
+│   ├── vite.config.ts
+│   ├── public/
+│   │   └── favicon.svg
+│   └── src/
+│       ├── App.tsx
+│       ├── App.css
+│       ├── index.css
+│       ├── main.tsx
+│       ├── types.ts
+│       ├── useLive.ts
+│       └── react-katex.d.ts
+└── data/                      # Local runtime artifacts (gitignored)
+    ├── table_calib.npz
+    ├── grasp_pose.json
+    └── trials/
+```
+
+---
+
+## Notes
+
+- Run Python commands from repository root, not from `web/`.
+- If port `8765` is busy, close previous `so101.watch` processes first.
+- If marker detection fails repeatedly, verify camera index and lighting before retrying.
