@@ -1,0 +1,429 @@
+"""MuJoCo load, grasp posture, IK with locked wrist, and cosine joint tracks."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import cv2
+import mujoco
+import numpy as np
+
+from so101 import paths
+
+ARM = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex"]
+JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+GRIP = "gripper"
+LAM = 0.05
+DT = 1.0 / 30.0
+MAX_STEP = np.deg2rad(2.0)
+SPEED = 0.05
+DROP_OFFSET = np.array([0.015, 0.012])
+SEGMENT_NAMES = [
+    "reposo → hover",
+    "hover → agarre",
+    "abrir → cerrar",
+    "agarre → hover",
+    "hover → crucero",
+    "crucero → suelta",
+    "cerrar → abrir",
+    "suelta → hover",
+    "hover → reposo",
+]
+
+
+def load() -> tuple[mujoco.MjModel, mujoco.MjData]:
+    """Load the scene with the gripper open."""
+    model = mujoco.MjModel.from_xml_path(str(paths.SCENE))
+    data = mujoco.MjData(model)
+    grip = model.joint(GRIP).qposadr.item()
+    data.qpos[grip] = model.jnt_range[model.joint(GRIP).id][1]
+    mujoco.mj_forward(model, data)
+    return model, data
+
+
+def make_renderer(model: mujoco.MjModel, width: int = 640, height: int = 480) -> mujoco.Renderer:
+    """Offscreen renderer aimed at the scene overhead camera."""
+    return mujoco.Renderer(model, height=height, width=width)
+
+
+def _frame_sheet(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    """Aim the overhead camera so the arm does not hide the sheet and marker."""
+    paper = data.geom("paper").xpos
+    eye = paper + np.array([0.0, -0.32, 0.42])
+    forward = paper - eye
+    forward = forward / np.linalg.norm(forward)
+    right = np.cross(forward, np.array([0.0, 0.0, 1.0]))
+    right = right / np.linalg.norm(right)
+    up = np.cross(right, forward)
+    rot = np.column_stack([right, up, -forward])
+    quat = np.zeros(4)
+    mujoco.mju_mat2Quat(quat, rot.ravel())
+    cam = model.camera("overhead").id
+    model.cam_pos[cam] = eye
+    model.cam_quat[cam] = quat
+
+
+def render_jpeg(renderer: mujoco.Renderer, data: mujoco.MjData) -> str:
+    """JPEG base64 of the current sim pose, framed on the sheet."""
+    _frame_sheet(renderer.model, data)
+    mujoco.mj_forward(renderer.model, data)
+    renderer.update_scene(data, camera="overhead")
+    rgb = renderer.render()
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+    if not ok:
+        raise RuntimeError("no se pudo renderizar MuJoCo")
+    import base64
+
+    return base64.standard_b64encode(buf.tobytes()).decode("ascii")
+
+
+def arm_indices(model: mujoco.MjModel) -> tuple[np.ndarray, np.ndarray, int]:
+    """qpos addresses, dof addresses, and gripperframe site id for the arm."""
+    arm_q = np.array([model.joint(name).qposadr.item() for name in ARM])
+    arm_dof = np.array([model.joint(name).dofadr.item() for name in ARM])
+    return arm_q, arm_dof, model.site("gripperframe").id
+
+
+def posture(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    """Pose the arm for a vertical pinch on the mapped marker."""
+    grip = model.joint("gripper")
+    data.qpos[grip.qposadr.item()] = model.jnt_range[grip.id][1]
+    mujoco.mj_forward(model, data)
+    short = data.geom("marker").xmat.reshape(3, 3)[:, 0].copy()
+    short[2] = 0.0
+    short /= np.linalg.norm(short)
+    marker = data.geom("marker").xpos.copy()
+    if _from_teleop(model, data, marker, short):
+        return
+    _from_grid(model, data, marker, short)
+
+
+def reach(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    goal: np.ndarray,
+    flex: float,
+    tol: float = 0.012,
+) -> bool:
+    """Move the arm to a point while the wrist flex stays put."""
+    arm_q, arm_dof, site = arm_indices(model)
+    arm_j = np.array([model.joint(name).id for name in ARM[:3]])
+    for _ in range(900):
+        error = goal - data.site_xpos[site]
+        if float(np.linalg.norm(error)) < tol:
+            return True
+        jacp = np.zeros((3, model.nv))
+        mujoco.mj_jacSite(model, data, jacp, None, site)
+        jacobian = jacp[:, arm_dof[:3]]
+        step = np.clip(error, -SPEED, SPEED)
+        dq = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + (LAM**2) * np.eye(3), step)
+        q = data.qpos[arm_q[:3]] + np.clip(dq * DT, -MAX_STEP, MAX_STEP)
+        low, high = model.jnt_range[arm_j].T
+        data.qpos[arm_q[:3]] = np.clip(q, low, high)
+        data.qpos[arm_q[3]] = flex
+        mujoco.mj_forward(model, data)
+    return False
+
+
+def track(model: mujoco.MjModel, data: mujoco.MjData) -> tuple[list[dict[str, float]], dict]:
+    """Solve key postures and connect them with cosine-eased joint trajectories.
+
+    Returns the action frames and a plan dict with goals for the live viewer.
+    """
+    frames: list[dict[str, float]] = []
+    # Start and finish at the pose already in the sim: the live rest pose.
+    q_rest = data.qpos.copy()
+
+    posture(model, data)
+    flex = float(data.qpos[model.joint("wrist_flex").qposadr.item()])
+    roll_i = model.joint("wrist_roll").qposadr.item()
+    roll = float(data.qpos[roll_i])
+    grip_j = model.joint("gripper")
+    grip_i = grip_j.qposadr.item()
+    closed = float(model.jnt_range[grip_j.id][0])
+    opened = float(model.jnt_range[grip_j.id][1])
+
+    tip = data.site("gripperframe").xpos.copy()
+    paper = data.geom("paper").xpos.copy()
+    pick_xy = tip[:2].copy()
+    pick_z = float(paper[2]) + 0.008
+    drop_xy = paper[:2] + DROP_OFFSET
+    cruise_z = float(paper[2]) + 0.06
+    place_z = float(paper[2]) + 0.008
+
+    goals = {
+        "pick_xy": [float(pick_xy[0]), float(pick_xy[1])],
+        "drop_xy": [float(drop_xy[0]), float(drop_xy[1])],
+        "drop_offset": DROP_OFFSET.tolist(),
+        "pick_z": pick_z,
+        "cruise_z": cruise_z,
+        "place_z": place_z,
+        "flex_rad": flex,
+        "roll_rad": roll,
+        "lam": LAM,
+    }
+
+    q_hover_pick_open = _solve_point(
+        model, data, np.array([pick_xy[0], pick_xy[1], pick_z + 0.05]), flex, roll, opened
+    )
+    q_pick_open = _solve_point(
+        model, data, np.array([pick_xy[0], pick_xy[1], pick_z]), flex, roll, opened
+    )
+    q_pick_closed = q_pick_open.copy()
+    q_pick_closed[grip_i] = closed
+    q_hover_pick_closed = q_hover_pick_open.copy()
+    q_hover_pick_closed[grip_i] = closed
+
+    data.qpos[:] = q_hover_pick_closed
+    mujoco.mj_forward(model, data)
+    for t in np.linspace(0.0, 1.0, 8):
+        step_xy = pick_xy + (drop_xy - pick_xy) * float(t)
+        q_hover_place_closed = _solve_point(
+            model, data, np.array([step_xy[0], step_xy[1], cruise_z]), flex, roll, closed
+        )
+    q_place_closed = _solve_point(
+        model, data, np.array([drop_xy[0], drop_xy[1], place_z]), flex, roll, closed
+    )
+    q_place_open = q_place_closed.copy()
+    q_place_open[grip_i] = opened
+    q_hover_place_open = q_hover_place_closed.copy()
+    q_hover_place_open[grip_i] = opened
+
+    segments = [
+        (q_rest, q_hover_pick_open, 1.6, SEGMENT_NAMES[0]),
+        (q_hover_pick_open, q_pick_open, 1.2, SEGMENT_NAMES[1]),
+        (q_pick_open, q_pick_closed, 0.7, SEGMENT_NAMES[2]),
+        (q_pick_closed, q_hover_pick_closed, 1.0, SEGMENT_NAMES[3]),
+        (q_hover_pick_closed, q_hover_place_closed, 1.4, SEGMENT_NAMES[4]),
+        (q_hover_place_closed, q_place_closed, 1.2, SEGMENT_NAMES[5]),
+        (q_place_closed, q_place_open, 0.6, SEGMENT_NAMES[6]),
+        (q_place_open, q_hover_place_open, 0.9, SEGMENT_NAMES[7]),
+        (q_hover_place_open, q_rest, 1.6, SEGMENT_NAMES[8]),
+    ]
+    segment_spans: list[dict] = []
+    for start_q, end_q, seconds, name in segments:
+        start_i = len(frames)
+        _ease(model, data, start_q, end_q, seconds, frames)
+        segment_spans.append({"name": name, "start": start_i, "end": len(frames) - 1, "seconds": seconds})
+    goals["segments"] = segment_spans
+    return frames, goals
+
+
+def action_dict(model: mujoco.MjModel, data: mujoco.MjData) -> dict[str, float]:
+    """Joint targets in the units the follower expects: degrees, gripper 0 to 100."""
+    out = {
+        f"{name}.pos": float(np.rad2deg(data.qpos[model.joint(name).qposadr.item()]))
+        for name in JOINTS[:-1]
+    }
+    low, high = model.jnt_range[model.joint("gripper").id]
+    grip = float(data.qpos[model.joint("gripper").qposadr.item()])
+    out["gripper.pos"] = float(np.clip((grip - low) / (high - low), 0.0, 1.0) * 100.0)
+    return out
+
+
+def apply_action(model: mujoco.MjModel, data: mujoco.MjData, action: dict[str, float]) -> None:
+    """Write follower-style degrees into qpos and forward kinematics."""
+    for name in JOINTS[:-1]:
+        data.qpos[model.joint(name).qposadr.item()] = np.deg2rad(float(action[f"{name}.pos"]))
+    low, high = model.jnt_range[model.joint("gripper").id]
+    data.qpos[model.joint("gripper").qposadr.item()] = low + float(action["gripper.pos"]) / 100.0 * (
+        high - low
+    )
+    mujoco.mj_forward(model, data)
+
+
+# Relative pose of the marker in the gripper frame while the fingers are shut.
+# Playback never steps contact, so the free joint would stay where the photo put it.
+_held: tuple[np.ndarray, np.ndarray] | None = None
+
+
+def follow_grasp(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    """Carry the marker with the gripper while it is closed, and leave it on release."""
+    global _held
+    grip_j = model.joint("gripper")
+    low, high = model.jnt_range[grip_j.id]
+    closed = (data.qpos[grip_j.qposadr.item()] - low) / max(high - low, 1e-6) < 0.35
+    if not closed:
+        _held = None
+        return
+    site = data.site("gripperframe")
+    grip_pos = site.xpos.copy()
+    grip_rot = site.xmat.reshape(3, 3).copy()
+    if _held is None:
+        marker_pos = data.geom("marker").xpos.copy()
+        marker_rot = data.geom("marker").xmat.reshape(3, 3).copy()
+        _held = (grip_rot.T @ (marker_pos - grip_pos), grip_rot.T @ marker_rot)
+        return
+    rel_pos, rel_rot = _held
+    pos = grip_pos + grip_rot @ rel_pos
+    rot = grip_rot @ rel_rot
+    quat = np.zeros(4)
+    mujoco.mju_mat2Quat(quat, rot.ravel())
+    free = model.joint("marker_free").qposadr.item()
+    data.qpos[free : free + 7] = [float(pos[0]), float(pos[1]), float(pos[2]), *quat]
+    mujoco.mj_forward(model, data)
+
+
+def marker_xy(model: mujoco.MjModel, data: mujoco.MjData) -> list[float]:
+    """Current marker center XY in meters."""
+    center = data.geom("marker").xpos
+    return [float(center[0]), float(center[1])]
+
+
+def tip_xy(model: mujoco.MjModel, data: mujoco.MjData) -> list[float]:
+    """Current gripperframe XY in meters."""
+    tip = data.site("gripperframe").xpos
+    return [float(tip[0]), float(tip[1])]
+
+
+def _solve_point(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    goal: np.ndarray,
+    flex: float,
+    roll: float,
+    grip: float,
+) -> np.ndarray:
+    """Solve arm joints for a Cartesian tip goal with wrist flex and roll locked."""
+    reach(model, data, goal, flex, tol=0.002)
+    data.qpos[model.joint("wrist_roll").qposadr.item()] = roll
+    data.qpos[model.joint("gripper").qposadr.item()] = grip
+    mujoco.mj_forward(model, data)
+    return data.qpos.copy()
+
+
+def _ease(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    start_q: np.ndarray,
+    end_q: np.ndarray,
+    seconds: float,
+    frames: list[dict[str, float]],
+) -> None:
+    """Cosine-interpolate all joints together so velocity starts and ends at zero."""
+    steps = max(2, int(round(seconds / DT)))
+    for t in np.linspace(0.0, 1.0, steps):
+        s = 0.5 - 0.5 * float(np.cos(np.pi * float(t)))
+        data.qpos[:] = start_q + (end_q - start_q) * s
+        mujoco.mj_forward(model, data)
+        frames.append(action_dict(model, data))
+
+
+def _from_teleop(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    marker: np.ndarray,
+    short: np.ndarray,
+) -> bool:
+    """Seed joints from the leader save and slide the tip onto the marker."""
+    pose = _load_pose(paths.GRASP_POSE)
+    if pose is None:
+        return False
+    _apply_pose(model, data, pose)
+    flex = float(data.qpos[model.joint("wrist_flex").qposadr.item()])
+    side = _outer_side(marker)
+    for height in (0.0, 0.005):
+        _apply_pose(model, data, pose)
+        if not reach(model, data, side + np.array([0.0, 0.0, height]), flex, tol=0.002):
+            continue
+        if _pad_score(model, data, marker, short) >= 0.7:
+            data.qpos[model.joint("gripper").qposadr.item()] = model.jnt_range[
+                model.joint("gripper").id
+            ][1]
+            mujoco.mj_forward(model, data)
+            return True
+    return False
+
+
+def _from_grid(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    marker: np.ndarray,
+    short: np.ndarray,
+) -> None:
+    """Grid flex and roll when no teleop seed is available."""
+    saved = data.qpos.copy()
+    roll = model.joint("wrist_roll").qposadr.item()
+    low, high = model.jnt_range[model.joint("wrist_roll").id]
+    flex_i = model.joint("wrist_flex").qposadr.item()
+    picks: list[tuple[float, float, np.ndarray]] = []
+    for flex_deg in range(-80, 81, 10):
+        flex = float(np.clip(np.deg2rad(flex_deg), -np.deg2rad(85.9), np.deg2rad(85.9)))
+        for height in (0.0, 0.02):
+            data.qpos[:] = saved
+            data.qvel[:] = 0.0
+            data.qpos[flex_i] = flex
+            mujoco.mj_forward(model, data)
+            if not reach(model, data, marker + np.array([0.0, 0.0, height]), flex):
+                continue
+            arrived = data.qpos.copy()
+            for roll_deg in range(-150, 151, 15):
+                data.qpos[:] = arrived
+                data.qpos[roll] = float(np.clip(np.deg2rad(roll_deg), low, high))
+                mujoco.mj_forward(model, data)
+                open_pose = data.qpos.copy()
+                score = _pad_score(model, data, marker, short)
+                if score >= 0.7:
+                    picks.append((flex, score, open_pose))
+    if not picks:
+        raise RuntimeError("la pinza no puede cruzar el marcador")
+    picks.sort(key=lambda item: (-item[0], -item[1]))
+    data.qpos[:] = picks[0][2]
+    data.qvel[:] = 0.0
+    mujoco.mj_forward(model, data)
+
+
+def _outer_side(marker: np.ndarray) -> np.ndarray:
+    """Offset the tip toward the fixed-jaw side so the moving finger scoops."""
+    goal = marker.copy()
+    goal[0] += 0.012
+    goal[1] += 0.016
+    return goal
+
+
+def _load_pose(path: Path) -> dict[str, float] | None:
+    """Joint degrees from teleop, or None if the file is missing."""
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _apply_pose(model: mujoco.MjModel, data: mujoco.MjData, pose: dict[str, float]) -> None:
+    """Write teleop degrees into qpos; gripper stays open for the approach."""
+    for name, deg in pose.items():
+        joint = model.joint(name)
+        if name == "gripper":
+            data.qpos[joint.qposadr.item()] = model.jnt_range[joint.id][1]
+        else:
+            data.qpos[joint.qposadr.item()] = float(np.deg2rad(deg))
+    data.qvel[:] = 0.0
+    mujoco.mj_forward(model, data)
+
+
+def _pad_score(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    marker: np.ndarray,
+    short: np.ndarray,
+) -> float:
+    """1 when the closed pads meet on the marker and squeeze its narrow side."""
+    grip = model.joint("gripper").qposadr.item()
+    saved = float(data.qpos[grip])
+    data.qpos[grip] = model.jnt_range[model.joint("gripper").id][0]
+    mujoco.mj_forward(model, data)
+    fixed = data.geom("pad_fixed").xpos.copy()
+    jaw = data.geom("pad_jaw").xpos.copy()
+    data.qpos[grip] = saved
+    mujoco.mj_forward(model, data)
+    table_z = float(marker[2] - model.geom("marker").size[2])
+    if fixed[2] < table_z - 0.004 or jaw[2] < table_z - 0.004:
+        return 0.0
+    limit = float(model.geom("marker").size[0]) + 0.025
+    if float(np.linalg.norm(0.5 * (fixed + jaw) - marker)) > limit:
+        return 0.0
+    span = jaw - fixed
+    span[2] = 0.0
+    span /= np.linalg.norm(span)
+    return abs(float(span @ short))

@@ -1,0 +1,160 @@
+"""Homography table map: pixels to meters, sheet and marker into MuJoCo."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import cv2
+import mujoco
+import numpy as np
+
+from so101 import paths
+
+
+def load_calib(path: Path = paths.CALIB) -> np.lib.npyio.NpzFile:
+    """Load the table homography from so101.calibrate."""
+    if not path.is_file():
+        raise FileNotFoundError(f"falta {path}. Corre uv run python -m so101.calibrate")
+    return np.load(path)
+
+
+def pixel_to_xy(homography: np.ndarray, pixels: np.ndarray) -> np.ndarray:
+    """Map image pixels (N,2) to robot XY meters on the table."""
+    pts = np.asarray(pixels, dtype=np.float64).reshape(1, -1, 2)
+    return cv2.perspectiveTransform(pts, homography).reshape(-1, 2)
+
+
+def put_calibrated(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    frame_bgr: np.ndarray,
+    calib: np.lib.npyio.NpzFile | None = None,
+) -> dict:
+    """Place paper and marker from the fixed-camera calib + one photo."""
+    if calib is None:
+        calib = load_calib()
+    corners = np.asarray(calib["robot_xy"], dtype=np.float64)
+    paper_xy = corners.mean(axis=0)
+    half = 0.5 * (corners.max(axis=0) - corners.min(axis=0))
+    z_table = float(np.mean(calib["tips"][:, 2]))
+    model.body("paper").pos[:] = [float(paper_xy[0]), float(paper_xy[1]), z_table]
+    # Real table is below z=0. Drop the floor box so the marker is not ejected.
+    floor_id = model.geom("floor").id
+    half_z = float(model.geom_size[floor_id, 2])
+    model.geom_pos[floor_id, 2] = z_table - 0.004 - half_z
+    model.geom("paper").size[0] = float(max(half[0], 0.04))
+    model.geom("paper").size[1] = float(max(half[1], 0.04))
+    hit = model.geom("paper_hit").id
+    model.geom_size[hit, 0] = model.geom("paper").size[0]
+    model.geom_size[hit, 1] = model.geom("paper").size[1]
+    mujoco.mj_forward(model, data)
+
+    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+    marker = _marker_rect(hsv)
+    (cx, cy), (width, height), _ = marker
+    long_deg = _long_deg(marker)
+    theta = np.deg2rad(long_deg)
+    extent = 0.5 * max(width, height)
+    p0 = np.array([cx - extent * np.cos(theta), cy - extent * np.sin(theta)])
+    p1 = np.array([cx + extent * np.cos(theta), cy + extent * np.sin(theta)])
+    H = np.asarray(calib["H"], dtype=np.float64)
+    xy = pixel_to_xy(H, np.vstack([p0, p1, [cx, cy]]))
+    yaw = float(np.arctan2(xy[1, 1] - xy[0, 1], xy[1, 0] - xy[0, 0]))
+    yaw = yaw - np.pi / 2.0
+    box_xy = pixel_to_xy(H, cv2.boxPoints(marker))
+    half_x = 0.5 * float(np.linalg.norm(box_xy[0] - box_xy[1]))
+    half_y = 0.5 * float(np.linalg.norm(box_xy[1] - box_xy[2]))
+    short_half, long_half = sorted((half_x, half_y))
+    model.geom("marker").size[0] = max(0.0135, short_half)
+    model.geom("marker").size[1] = max(0.0585, long_half)
+    z = z_table + float(model.geom("marker").size[2])
+    free = model.joint("marker_free").qposadr.item()
+    data.qpos[free : free + 7] = [
+        float(xy[2, 0]),
+        float(xy[2, 1]),
+        z,
+        np.cos(yaw / 2.0),
+        0.0,
+        0.0,
+        np.sin(yaw / 2.0),
+    ]
+    dof = model.joint("marker_free").dofadr.item()
+    data.qvel[dof : dof + 6] = 0.0
+    mujoco.mj_forward(model, data)
+    drawn = frame_bgr.copy()
+    cv2.drawContours(drawn, [cv2.boxPoints(marker).astype(np.int32)], 0, (0, 0, 255), 2)
+    for px, py in calib["pixels"]:
+        cv2.circle(drawn, (int(px), int(py)), 5, (0, 255, 0), -1)
+
+    paper_half = [float(model.geom("paper").size[0]), float(model.geom("paper").size[1])]
+    marker_corners = marker_corners_xy(model, data)
+    return {
+        "marker_xy": [float(xy[2, 0]), float(xy[2, 1])],
+        "paper_xy": [float(paper_xy[0]), float(paper_xy[1])],
+        "paper_half": paper_half,
+        "paper_z": z_table,
+        "yaw_deg": float(np.degrees(yaw)),
+        "pixel_xy": [float(cx), float(cy)],
+        "H": H.tolist(),
+        "marker_corners": marker_corners,
+        "drawn": drawn,
+    }
+
+
+def marker_corners_xy(model: mujoco.MjModel, data: mujoco.MjData) -> list[list[float]]:
+    """Four XY corners of the oriented marker box on the table."""
+    center = data.geom("marker").xpos
+    rotation = data.geom("marker").xmat.reshape(3, 3)
+    hx, hy = model.geom("marker").size[:2]
+    corners: list[list[float]] = []
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            corner = center + rotation[:, 0] * hx * sx + rotation[:, 1] * hy * sy
+            corners.append([float(corner[0]), float(corner[1])])
+    return corners
+
+
+def covered(model: mujoco.MjModel, data: mujoco.MjData) -> bool:
+    """True when the whole marker is lying inside the sheet."""
+    paper = data.geom("paper").xpos
+    half = model.geom("paper").size[:2]
+    center = data.geom("marker").xpos
+    if abs(float(center[2] - paper[2])) > 0.03:
+        return False
+    rotation = data.geom("marker").xmat.reshape(3, 3)
+    hx, hy = model.geom("marker").size[:2]
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            corner = center + rotation[:, 0] * hx * sx + rotation[:, 1] * hy * sy
+            if abs(corner[0] - paper[0]) >= half[0] or abs(corner[1] - paper[1]) >= half[1]:
+                return False
+    return True
+
+
+def _marker_rect(hsv: np.ndarray) -> cv2.typing.RotatedRect:
+    """Largest yellow body, plus whole blue caps that touch that yellow."""
+    hue, sat, val = cv2.split(hsv)
+    yellow = ((hue >= 18) & (hue <= 45) & (sat >= 80) & (val >= 150)).astype(np.uint8) * 255
+    blue = ((hue >= 90) & (hue <= 140) & (sat >= 90) & (val >= 50)).astype(np.uint8) * 255
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    near = cv2.dilate(yellow, kernel, iterations=2)
+    blue_contours, _ = cv2.findContours(blue, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    caps = np.zeros_like(yellow)
+    for contour in blue_contours:
+        if cv2.contourArea(contour) >= 4000:
+            continue
+        if np.any(near[contour[:, 0, 1], contour[:, 0, 0]] > 0):
+            cv2.drawContours(caps, [contour], 0, 255, -1)
+    mask = cv2.morphologyEx(yellow | caps, cv2.MORPH_CLOSE, kernel, iterations=2)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours = [c for c in contours if cv2.contourArea(c) > 400]
+    if not contours:
+        raise RuntimeError("no veo el marcador amarillo")
+    return cv2.minAreaRect(max(contours, key=cv2.contourArea))
+
+
+def _long_deg(rect: cv2.typing.RotatedRect) -> float:
+    """Angle of the long side of a minAreaRect, in degrees."""
+    (_, _), (width, height), angle = rect
+    return angle if width >= height else angle + 90.0

@@ -5,6 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "fastapi>=0.165.0",
     "ipykernel>=7.4.0",
     "lerobot[dataset,serial-motors,smolvla]>=0.7.0",
     "mediapipe>=1.2.3",
@@ -13,6 +14,7 @@ dependencies = [
     "pyserial>=3.5",
     "torch==2.15.0",
     "torchvision==0.29.2",
+    "uvicorn[standard]>=0.55.0",
 ]
 
 # Windows PyPI ships the CPU wheel. The 3060 needs the CUDA 13.4 build.

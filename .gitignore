@@ -23,3 +23,7 @@ __pycache__/
 .ipynb_checkpoints/
 .env
 .env.*
+
+# Viewer frontend
+node_modules/
+web/dist/

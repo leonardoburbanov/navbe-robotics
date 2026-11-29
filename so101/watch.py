@@ -1,0 +1,355 @@
+"""Watch the sheet and smoothly return the marker whenever it is moved outside."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import cv2
+import mujoco
+import numpy as np
+
+from so101 import live
+from so101 import motion
+from so101 import park
+from so101 import paths
+from so101 import see
+from so101 import table
+
+PORT = "COM4"
+ROBOT_ID = "follower"
+SERVO_ACCEL = 80
+POLL_SECONDS = 3.0
+STAGES = ["foto", "homografia", "dentro", "frase", "postura", "trayectoria", "servos"]
+
+
+def main() -> None:
+    """Watch the sheet every few seconds and smoothly return the marker when outside."""
+    demo = "--demo" in sys.argv
+    live.start()
+    if demo:
+        _run_demo()
+        return
+
+    see.load_env()
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        raise SystemExit("Falta OPENROUTER_API_KEY en .env.")
+    park.require_serial(PORT)
+    try:
+        from lerobot.robots.so101_follower import SO101Follower, SO101FollowerConfig
+    except ImportError:
+        from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
+
+    model, data = motion.load()
+    renderer = motion.make_renderer(model)
+    cam = see.open_cam()
+    robot = SO101Follower(
+        SO101FollowerConfig(port=PORT, id=ROBOT_ID, disable_torque_on_disconnect=False)
+    )
+    robot.connect()
+    _smooth_servos(robot)
+    try:
+        input("Vigilando la hoja (Enter inicia, Ctrl+C detiene)... ")
+        while True:
+            _pose_sim(model, data, robot.get_observation())
+            live.publish({"stage": "foto", "message": "tomando foto", "stages": STAGES})
+            frame = see.latest_frame(cam)
+            try:
+                layout = table.put_calibrated(model, data, frame)
+            except RuntimeError as error:
+                live.publish(
+                    {
+                        "stage": "foto",
+                        "message": str(error),
+                        "photo_jpeg": see.jpeg_b64(frame),
+                        "sim_jpeg": motion.render_jpeg(renderer, data),
+                        "stages": STAGES,
+                    }
+                )
+                print(f"[esperando] {error}")
+                time.sleep(POLL_SECONDS)
+                continue
+
+            sim_jpeg = motion.render_jpeg(renderer, data)
+            live.publish(
+                {
+                    "stage": "homografia",
+                    "message": "mapa listo",
+                    "photo_jpeg": see.jpeg_b64(layout["drawn"]),
+                    "sim_jpeg": sim_jpeg,
+                    "marker_xy": layout["marker_xy"],
+                    "paper_xy": layout["paper_xy"],
+                    "paper_half": layout["paper_half"],
+                    "yaw_deg": layout["yaw_deg"],
+                    "pixel_xy": layout["pixel_xy"],
+                    "H": layout["H"],
+                    "marker_corners": layout["marker_corners"],
+                    "tip_xy": motion.tip_xy(model, data),
+                }
+            )
+
+            inside = table.covered(model, data)
+            live.publish(
+                {
+                    "stage": "dentro",
+                    "inside": inside,
+                    "message": "dentro" if inside else "fuera",
+                    "marker_corners": layout["marker_corners"],
+                }
+            )
+            if inside:
+                print("[ok] Marcador dentro de la hoja.")
+                time.sleep(POLL_SECONDS)
+                continue
+
+            context = see.pose_text(model, data)
+            live.publish({"stage": "frase", "message": "preguntando al modelo", "map": context})
+            choice = see.decide(see.jpeg_b64(frame), context)
+            print(
+                json.dumps(
+                    {
+                        "marker_xy": layout["marker_xy"],
+                        "paper_xy": layout["paper_xy"],
+                        "yaw_deg": layout["yaw_deg"],
+                        "map": context,
+                        **choice,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            live.publish(
+                {
+                    "stage": "frase",
+                    "choice": choice,
+                    "map": context,
+                    "message": choice.get("task", ""),
+                }
+            )
+            if choice["task"] != see.PUT_INSIDE:
+                time.sleep(POLL_SECONDS)
+                continue
+
+            obs = robot.get_observation()
+            live.publish({"stage": "postura", "message": "resolviendo trayectoria"})
+            frames, plan = motion.track(model, data)
+            sim_jpeg = motion.render_jpeg(renderer, data)
+            live.publish(
+                {
+                    "stage": "trayectoria",
+                    "plan": plan,
+                    "n_frames": len(frames),
+                    "seconds": round(len(frames) * motion.DT, 1),
+                    "sim_jpeg": sim_jpeg,
+                    "message": f"{len(frames)} frames",
+                }
+            )
+            trial = _save_trial(layout, choice, frames)
+            print(f"ejecutando ({len(frames)} frames, {len(frames) * motion.DT:.1f}s) -> {trial.name}")
+            live.publish({"stage": "servos", "message": "mezclando desde pose actual", "trial": trial.name})
+            _blend(robot, obs, frames[0], model, data, renderer, plan)
+            _play(robot, frames, model, data, renderer, plan)
+            live.publish({"stage": "foto", "message": "ciclo listo", "s": 1.0})
+            time.sleep(POLL_SECONDS)
+    except KeyboardInterrupt:
+        print("\nDetenido.")
+        live.publish({"stage": "idle", "message": "detenido"})
+    finally:
+        cam.disconnect()
+        robot.disconnect()
+
+
+def _run_demo() -> None:
+    """Replay the newest trial into the live viewer without camera or servos."""
+    trial = _newest_trial()
+    if trial is None:
+        raise SystemExit(f"no hay ensayos en {paths.TRIALS}")
+    meta = json.loads((trial / "meta.json").read_text(encoding="utf-8"))
+    joints = np.load(trial / "joints.npz")
+    names = [str(n) for n in joints["names"]]
+    rows = joints["joints"]
+    frame_path = trial / "frame.jpg"
+    photo_b64 = ""
+    model, data = motion.load()
+    renderer = motion.make_renderer(model)
+    if frame_path.is_file():
+        photo = cv2.imread(str(frame_path))
+        photo_b64 = see.jpeg_b64(photo)
+        table.put_calibrated(model, data, photo)
+
+    plan = {
+        "pick_xy": meta.get("marker_xy", [0.2, 0.0]),
+        "drop_xy": [
+            float(meta.get("paper_xy", [0.28, 0.0])[0]) + 0.015,
+            float(meta.get("paper_xy", [0.28, 0.0])[1]) + 0.012,
+        ],
+        "drop_offset": motion.DROP_OFFSET.tolist(),
+        "segments": [],
+    }
+    live.publish(
+        {
+            "stage": "trayectoria",
+            "message": f"demo {trial.name}",
+            "photo_jpeg": photo_b64,
+            "marker_xy": meta.get("marker_xy"),
+            "paper_xy": meta.get("paper_xy"),
+            "paper_half": [0.105, 0.075],
+            "yaw_deg": meta.get("yaw_deg"),
+            "plan": plan,
+            "n_frames": int(rows.shape[0]),
+            "seconds": meta.get("seconds"),
+            "stages": STAGES,
+            "demo": True,
+        }
+    )
+    print(f"demo {trial.name}: {rows.shape[0]} frames")
+    try:
+        for i, row in enumerate(rows):
+            started = time.perf_counter()
+            action = {name: float(row[j]) for j, name in enumerate(names)}
+            motion.apply_action(model, data, action)
+            motion.follow_grasp(model, data)
+            s = 0.5 - 0.5 * float(np.cos(np.pi * (i / max(1, rows.shape[0] - 1))))
+            event = {
+                "stage": "servos",
+                "frame_i": i,
+                "n_frames": int(rows.shape[0]),
+                "s": s,
+                "joints": action,
+                "tip_xy": motion.tip_xy(model, data),
+                "marker_xy": motion.marker_xy(model, data),
+                "message": f"frame {i + 1}/{rows.shape[0]}",
+            }
+            # Render when there is budget left in the 1/30 s slot.
+            if time.perf_counter() - started < motion.DT * 0.55:
+                event["sim_jpeg"] = motion.render_jpeg(renderer, data)
+            live.publish(event)
+            delay = motion.DT - (time.perf_counter() - started)
+            if delay > 0:
+                time.sleep(delay)
+        live.publish({"stage": "idle", "message": "demo listo", "s": 1.0})
+        print("demo listo. Ctrl+C cierra.")
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        print("\nDetenido.")
+        live.publish({"stage": "idle", "message": "detenido"})
+
+
+def _newest_trial() -> Path | None:
+    """Return the newest trial folder, or None."""
+    if not paths.TRIALS.is_dir():
+        return None
+    folders = sorted(paths.TRIALS.iterdir(), reverse=True)
+    for folder in folders:
+        if folder.is_dir() and (folder / "joints.npz").is_file():
+            return folder
+    return None
+
+
+def _pose_sim(model, data, obs: dict) -> None:
+    """Match MuJoCo to the follower's current joint readings."""
+    motion.apply_action(
+        model,
+        data,
+        {f"{name}.pos": float(obs[f"{name}.pos"]) for name in motion.JOINTS},
+    )
+
+
+def _smooth_servos(robot) -> None:
+    """Lower STS3215 hardware acceleration from 254 (step snap) to a gentle ramp."""
+    for motor in robot.bus.motors:
+        if robot.bus._has_register(motor, "Acceleration"):
+            robot.bus.write("Acceleration", motor, SERVO_ACCEL)
+
+
+def _blend(robot, obs: dict, first: dict[str, float], model, data, renderer, plan: dict) -> None:
+    """Cosine-ease from the current follower pose to the first trajectory frame."""
+    start = {key: float(obs[key]) for key in first}
+    diff = max(abs(first[key] - start[key]) for key in first)
+    steps = max(2, int(round(max(diff / 45.0, 0.4) / motion.DT)))
+    for i, t in enumerate(np.linspace(0.0, 1.0, steps)):
+        started = time.perf_counter()
+        s = 0.5 - 0.5 * float(np.cos(np.pi * float(t)))
+        action = {key: start[key] + (first[key] - start[key]) * s for key in first}
+        robot.send_action(action)
+        motion.apply_action(model, data, action)
+        event = {
+            "stage": "servos",
+            "segment": "blend",
+            "s": s,
+            "joints": action,
+            "tip_xy": motion.tip_xy(model, data),
+            "plan": plan,
+            "message": f"blend {i + 1}/{steps}",
+        }
+        if time.perf_counter() - started < motion.DT * 0.55:
+            event["sim_jpeg"] = motion.render_jpeg(renderer, data)
+        live.publish(event)
+        delay = motion.DT - (time.perf_counter() - started)
+        if delay > 0:
+            time.sleep(delay)
+
+
+def _play(robot, frames: list[dict[str, float]], model, data, renderer, plan: dict) -> None:
+    """Send the recorded targets at the same rate as the sim."""
+    segments = plan.get("segments") or []
+    for i, action in enumerate(frames):
+        started = time.perf_counter()
+        robot.send_action(action)
+        motion.apply_action(model, data, action)
+        motion.follow_grasp(model, data)
+        seg_name = ""
+        for seg in segments:
+            if seg["start"] <= i <= seg["end"]:
+                seg_name = seg["name"]
+                local = (i - seg["start"]) / max(1, seg["end"] - seg["start"])
+                s = 0.5 - 0.5 * float(np.cos(np.pi * local))
+                break
+        else:
+            s = i / max(1, len(frames) - 1)
+        event = {
+            "stage": "servos",
+            "segment": seg_name,
+            "frame_i": i,
+            "n_frames": len(frames),
+            "s": s,
+            "joints": action,
+            "tip_xy": motion.tip_xy(model, data),
+            "marker_xy": motion.marker_xy(model, data),
+            "plan": plan,
+            "message": f"{seg_name or 'frame'} {i + 1}/{len(frames)}",
+        }
+        if time.perf_counter() - started < motion.DT * 0.55:
+            event["sim_jpeg"] = motion.render_jpeg(renderer, data)
+        live.publish(event)
+        delay = motion.DT - (time.perf_counter() - started)
+        if delay > 0:
+            time.sleep(delay)
+
+
+def _save_trial(layout: dict, choice: dict, frames: list[dict[str, float]]) -> Path:
+    """Keep the photo, the map, and the joint path for this run."""
+    folder = paths.TRIALS / time.strftime("%Y%m%d-%H%M%S")
+    folder.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(folder / "frame.jpg"), layout["drawn"])
+    names = [f"{name}.pos" for name in motion.JOINTS]
+    joints = np.array([[frame[name] for name in names] for frame in frames], dtype=np.float32)
+    np.savez_compressed(folder / "joints.npz", names=np.array(names), joints=joints)
+    meta = {
+        "marker_xy": layout["marker_xy"],
+        "paper_xy": layout["paper_xy"],
+        "yaw_deg": layout["yaw_deg"],
+        "task": choice.get("task"),
+        "n_frames": len(frames),
+        "seconds": round(len(frames) * motion.DT, 1),
+    }
+    (folder / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return folder
+
+
+if __name__ == "__main__":
+    main()
