@@ -107,7 +107,13 @@ def main() -> None:
 
             context = see.pose_text(model, data)
             live.publish({"stage": "frase", "message": "preguntando al modelo", "map": context})
-            choice = see.decide(see.jpeg_b64(frame), context)
+            try:
+                choice = see.decide(see.jpeg_b64(frame), context)
+            except RuntimeError as exc:
+                print(f"[aviso] {exc}")
+                live.publish({"stage": "frase", "message": str(exc), "map": context})
+                time.sleep(POLL_SECONDS)
+                continue
             print(
                 json.dumps(
                     {

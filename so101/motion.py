@@ -317,24 +317,32 @@ def _from_teleop(
     marker: np.ndarray,
     short: np.ndarray,
 ) -> bool:
-    """Seed joints from the leader save and slide the tip onto the marker."""
+    """Seed joints from the leader save and slide the tip onto the marker.
+
+    Roll may twist a little so the pads meet the marker's narrow side. It stays
+    on the same side of the wrist as the taught grasp.
+    """
     pose = _load_pose(paths.GRASP_POSE)
-    if pose is None:
+    if pose is None or "wrist_roll" not in pose:
         return False
     _apply_pose(model, data, pose)
     flex = float(data.qpos[model.joint("wrist_flex").qposadr.item()])
-    side = _outer_side(marker)
-    for height in (0.0, 0.005):
-        _apply_pose(model, data, pose)
-        if not reach(model, data, side + np.array([0.0, 0.0, height]), flex, tol=0.002):
-            continue
-        if _pad_score(model, data, marker, short) >= 0.7:
-            data.qpos[model.joint("gripper").qposadr.item()] = model.jnt_range[
-                model.joint("gripper").id
-            ][1]
-            mujoco.mj_forward(model, data)
-            return True
-    return False
+    if not reach(model, data, marker + np.array([0.0, 0.0, 0.01]), flex, tol=0.004):
+        return False
+    goal = marker.copy()
+    goal[:2] += _jaw_step(model, data)
+    _apply_pose(model, data, pose)
+    if not reach(model, data, goal, flex, tol=0.002):
+        return False
+    arrived = data.qpos.copy()
+    pick = _best_roll(model, data, arrived, marker, short, float(pose["wrist_roll"]))
+    if pick is None:
+        return False
+    data.qpos[:] = pick
+    data.qvel[:] = 0.0
+    data.qpos[model.joint("gripper").qposadr.item()] = model.jnt_range[model.joint("gripper").id][1]
+    mujoco.mj_forward(model, data)
+    return True
 
 
 def _from_grid(
@@ -348,6 +356,8 @@ def _from_grid(
     roll = model.joint("wrist_roll").qposadr.item()
     low, high = model.jnt_range[model.joint("wrist_roll").id]
     flex_i = model.joint("wrist_flex").qposadr.item()
+    pose = _load_pose(paths.GRASP_POSE)
+    seed_roll = float(pose["wrist_roll"]) if pose and "wrist_roll" in pose else None
     picks: list[tuple[float, float, np.ndarray]] = []
     for flex_deg in range(-80, 81, 10):
         flex = float(np.clip(np.deg2rad(flex_deg), -np.deg2rad(85.9), np.deg2rad(85.9)))
@@ -360,27 +370,73 @@ def _from_grid(
                 continue
             arrived = data.qpos.copy()
             for roll_deg in range(-150, 151, 15):
+                delta = _roll_delta(seed_roll, float(roll_deg))
+                if seed_roll is not None and abs(delta) > 70.0:
+                    continue
                 data.qpos[:] = arrived
                 data.qpos[roll] = float(np.clip(np.deg2rad(roll_deg), low, high))
                 mujoco.mj_forward(model, data)
                 open_pose = data.qpos.copy()
                 score = _pad_score(model, data, marker, short)
                 if score >= 0.7:
-                    picks.append((flex, score, open_pose))
+                    picks.append((abs(delta), -score, open_pose))
     if not picks:
         raise RuntimeError("la pinza no puede cruzar el marcador")
-    picks.sort(key=lambda item: (-item[0], -item[1]))
+    picks.sort(key=lambda item: (item[0], item[1]))
     data.qpos[:] = picks[0][2]
     data.qvel[:] = 0.0
     mujoco.mj_forward(model, data)
 
 
-def _outer_side(marker: np.ndarray) -> np.ndarray:
-    """Offset the tip toward the fixed-jaw side so the moving finger scoops."""
-    goal = marker.copy()
-    goal[0] += 0.012
-    goal[1] += 0.016
-    return goal
+def _jaw_step(model: mujoco.MjModel, data: mujoco.MjData) -> np.ndarray:
+    """XY step from the moving jaw toward the fixed pad, in meters."""
+    grip = model.joint("gripper").qposadr.item()
+    saved = float(data.qpos[grip])
+    data.qpos[grip] = model.jnt_range[model.joint("gripper").id][0]
+    mujoco.mj_forward(model, data)
+    axis = data.geom("pad_fixed").xpos - data.geom("pad_jaw").xpos
+    data.qpos[grip] = saved
+    mujoco.mj_forward(model, data)
+    axis[2] = 0.0
+    norm = float(np.linalg.norm(axis))
+    if norm < 1e-6:
+        return np.array([0.012, 0.016])
+    return axis[:2] / norm * 0.016
+
+
+def _roll_delta(seed_deg: float | None, roll_deg: float) -> float:
+    """Signed degree gap from the taught roll, wrapped to [-180, 180]."""
+    if seed_deg is None:
+        return 0.0
+    return (roll_deg - seed_deg + 180.0) % 360.0 - 180.0
+
+
+def _best_roll(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    arrived: np.ndarray,
+    marker: np.ndarray,
+    short: np.ndarray,
+    seed_deg: float,
+) -> np.ndarray | None:
+    """Best open pose within 70° of the taught wrist roll."""
+    roll = model.joint("wrist_roll").qposadr.item()
+    low, high = model.jnt_range[model.joint("wrist_roll").id]
+    picks: list[tuple[float, float, np.ndarray]] = []
+    for roll_deg in range(-180, 181, 10):
+        delta = _roll_delta(seed_deg, float(roll_deg))
+        if abs(delta) > 70.0:
+            continue
+        data.qpos[:] = arrived
+        data.qpos[roll] = float(np.clip(np.deg2rad(roll_deg), low, high))
+        mujoco.mj_forward(model, data)
+        score = _pad_score(model, data, marker, short)
+        if score >= 0.7:
+            picks.append((abs(delta), -score, data.qpos.copy()))
+    if not picks:
+        return None
+    picks.sort(key=lambda item: (item[0], item[1]))
+    return picks[0][2]
 
 
 def _load_pose(path: Path) -> dict[str, float] | None:

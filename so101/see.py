@@ -85,7 +85,7 @@ def ask(prompt: str, photo_b64: str) -> str:
     )
     with urllib.request.urlopen(request) as response:
         reply = json.load(response)
-    return reply["choices"][0]["message"]["content"].strip()
+    return _message_text(reply["choices"][0]["message"])
 
 
 def decide(photo_b64: str, context: str = "") -> dict:
@@ -109,14 +109,42 @@ def decide(photo_b64: str, context: str = "") -> dict:
             f"{context}\n"
             "Judge the photo. Use the map only when the marker is partly hidden."
         )
-    text = ask(prompt, photo_b64)
-    if text.startswith("```"):
-        text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-    data = json.loads(text)
     allowed = {PUT_INSIDE, PUT_OUTSIDE}
-    if data.get("task") not in allowed or not isinstance(data.get("marker_inside"), bool):
-        raise RuntimeError(f"respuesta fuera de las dos frases: {text}")
-    return data
+    last = ""
+    for _ in range(2):
+        last = _strip_fence(ask(prompt, photo_b64))
+        try:
+            data = json.loads(last) if last else None
+        except json.JSONDecodeError:
+            data = None
+        if (
+            isinstance(data, dict)
+            and data.get("task") in allowed
+            and isinstance(data.get("marker_inside"), bool)
+        ):
+            return data
+    raise RuntimeError(f"respuesta vacía o fuera de las dos frases: {last!r}")
+
+
+def _message_text(message: dict) -> str:
+    """Text from a chat message. Content may be missing or a list of parts."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [part.get("text", "") for part in content if isinstance(part, dict)]
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _strip_fence(text: str) -> str:
+    """Drop a markdown fence around a JSON reply."""
+    if not text.startswith("```"):
+        return text
+    body = text.split("\n", 1)
+    if len(body) == 1:
+        return ""
+    return body[1].rsplit("```", 1)[0].strip()
 
 
 def pose_text(model: mujoco.MjModel, data: mujoco.MjData) -> str:
