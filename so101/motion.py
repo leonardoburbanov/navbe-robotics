@@ -9,6 +9,7 @@ import cv2
 import mujoco
 import numpy as np
 
+from so101 import park
 from so101 import paths
 
 ARM = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex"]
@@ -19,10 +20,20 @@ DT = 1.0 / 30.0
 MAX_STEP = np.deg2rad(2.0)
 SPEED = 0.05
 DROP_OFFSET = np.array([0.015, 0.012])
+# Follower gripper.pos for the hold. 0 is the calibrated hard stop and crushed the
+# highlighter; the MuJoCo jaw still has a 16 mm gap at that stop.
+# ponytail: 10 opens about one barrel diameter at the model's close rate.
+# Lower it if the marker slips, raise it if the servo still stalls on the plastic.
+GRIP_HOLD = 10.0
+# Fingers still clear of a round barrel. The creep from here to GRIP_HOLD is the contact.
+GRIP_NEAR = 28.0
 SEGMENT_NAMES = [
     "reposo → hover",
-    "hover → agarre",
-    "abrir → cerrar",
+    "hover → cerca",
+    "cerca → agarre",
+    "abrir → casi",
+    "casi → cerrar",
+    "asentar",
     "agarre → hover",
     "hover → crucero",
     "crucero → suelta",
@@ -86,6 +97,16 @@ def arm_indices(model: mujoco.MjModel) -> tuple[np.ndarray, np.ndarray, int]:
     return arm_q, arm_dof, model.site("gripperframe").id
 
 
+def _parked_qpos(model: mujoco.MjModel, data: mujoco.MjData) -> np.ndarray:
+    """Joint state of the parked pose, leaving the marker where it is."""
+    saved = data.qpos.copy()
+    apply_action(model, data, {f"{name}.pos": float(park.REST[name]) for name in JOINTS})
+    parked = data.qpos.copy()
+    data.qpos[:] = saved
+    mujoco.mj_forward(model, data)
+    return parked
+
+
 def posture(model: mujoco.MjModel, data: mujoco.MjData) -> None:
     """Pose the arm for a vertical pinch on the mapped marker."""
     grip = model.joint("gripper")
@@ -133,8 +154,8 @@ def track(model: mujoco.MjModel, data: mujoco.MjData) -> tuple[list[dict[str, fl
     Returns the action frames and a plan dict with goals for the live viewer.
     """
     frames: list[dict[str, float]] = []
-    # Start and finish at the pose already in the sim: the live rest pose.
-    q_rest = data.qpos.copy()
+    # Start and finish at the parked pose, not wherever the arm was left.
+    q_rest = _parked_qpos(model, data)
 
     posture(model, data)
     flex = float(data.qpos[model.joint("wrist_flex").qposadr.item()])
@@ -142,7 +163,7 @@ def track(model: mujoco.MjModel, data: mujoco.MjData) -> tuple[list[dict[str, fl
     roll = float(data.qpos[roll_i])
     grip_j = model.joint("gripper")
     grip_i = grip_j.qposadr.item()
-    closed = float(model.jnt_range[grip_j.id][0])
+    closed = _hold_qpos(model)
     opened = float(model.jnt_range[grip_j.id][1])
 
     tip = data.site("gripperframe").xpos.copy()
@@ -168,9 +189,15 @@ def track(model: mujoco.MjModel, data: mujoco.MjData) -> tuple[list[dict[str, fl
     q_hover_pick_open = _solve_point(
         model, data, np.array([pick_xy[0], pick_xy[1], pick_z + 0.05]), flex, roll, opened
     )
+    near = _grip_qpos(model, GRIP_NEAR)
+    q_above_open = _solve_point(
+        model, data, np.array([pick_xy[0], pick_xy[1], pick_z + 0.02]), flex, roll, opened
+    )
     q_pick_open = _solve_point(
         model, data, np.array([pick_xy[0], pick_xy[1], pick_z]), flex, roll, opened
     )
+    q_pick_near = q_pick_open.copy()
+    q_pick_near[grip_i] = near
     q_pick_closed = q_pick_open.copy()
     q_pick_closed[grip_i] = closed
     q_hover_pick_closed = q_hover_pick_open.copy()
@@ -193,14 +220,17 @@ def track(model: mujoco.MjModel, data: mujoco.MjData) -> tuple[list[dict[str, fl
 
     segments = [
         (q_rest, q_hover_pick_open, 1.6, SEGMENT_NAMES[0]),
-        (q_hover_pick_open, q_pick_open, 1.2, SEGMENT_NAMES[1]),
-        (q_pick_open, q_pick_closed, 0.7, SEGMENT_NAMES[2]),
-        (q_pick_closed, q_hover_pick_closed, 1.0, SEGMENT_NAMES[3]),
-        (q_hover_pick_closed, q_hover_place_closed, 1.4, SEGMENT_NAMES[4]),
-        (q_hover_place_closed, q_place_closed, 1.2, SEGMENT_NAMES[5]),
-        (q_place_closed, q_place_open, 0.6, SEGMENT_NAMES[6]),
-        (q_place_open, q_hover_place_open, 0.9, SEGMENT_NAMES[7]),
-        (q_hover_place_open, q_rest, 1.6, SEGMENT_NAMES[8]),
+        (q_hover_pick_open, q_above_open, 0.8, SEGMENT_NAMES[1]),
+        (q_above_open, q_pick_open, 1.4, SEGMENT_NAMES[2]),
+        (q_pick_open, q_pick_near, 0.5, SEGMENT_NAMES[3]),
+        (q_pick_near, q_pick_closed, 1.8, SEGMENT_NAMES[4]),
+        (q_pick_closed, q_pick_closed, 0.6, SEGMENT_NAMES[5]),
+        (q_pick_closed, q_hover_pick_closed, 1.6, SEGMENT_NAMES[6]),
+        (q_hover_pick_closed, q_hover_place_closed, 1.4, SEGMENT_NAMES[7]),
+        (q_hover_place_closed, q_place_closed, 1.2, SEGMENT_NAMES[8]),
+        (q_place_closed, q_place_open, 0.6, SEGMENT_NAMES[9]),
+        (q_place_open, q_hover_place_open, 0.9, SEGMENT_NAMES[10]),
+        (q_hover_place_open, q_rest, 1.6, SEGMENT_NAMES[11]),
     ]
     segment_spans: list[dict] = []
     for start_q, end_q, seconds, name in segments:
@@ -211,10 +241,47 @@ def track(model: mujoco.MjModel, data: mujoco.MjData) -> tuple[list[dict[str, fl
     return frames, goals
 
 
+_OFFSETS: dict[str, float] | None = None
+
+
+def arm_offsets() -> dict[str, float]:
+    """Degrees to add to a follower reading to get the URDF angle.
+
+    LeRobot calls 0 the middle of the recorded travel. The homing pose, which is
+    the MuJoCo zero, sits a few degrees off that middle on this arm.
+    """
+    global _OFFSETS
+    if _OFFSETS is not None:
+        return _OFFSETS
+    offsets = {name: 0.0 for name in JOINTS[:-1]}
+    try:
+        from lerobot.utils.constants import HF_LEROBOT_CALIBRATION, ROBOTS
+    except ImportError:
+        _OFFSETS = offsets
+        return offsets
+    path = HF_LEROBOT_CALIBRATION / ROBOTS / "so_follower" / "follower.json"
+    if not path.is_file():
+        _OFFSETS = offsets
+        return offsets
+    calib = json.loads(path.read_text(encoding="utf-8"))
+    # STS3215: 4096 steps per turn. Homing writes the pose to (4096 - 1) // 2.
+    half = 2047.0
+    scale = 360.0 / 4095.0
+    for name in offsets:
+        motor = calib.get(name)
+        if not motor:
+            continue
+        mid = 0.5 * (float(motor["range_min"]) + float(motor["range_max"]))
+        offsets[name] = (mid - half) * scale
+    _OFFSETS = offsets
+    return offsets
+
+
 def action_dict(model: mujoco.MjModel, data: mujoco.MjData) -> dict[str, float]:
     """Joint targets in the units the follower expects: degrees, gripper 0 to 100."""
+    offsets = arm_offsets()
     out = {
-        f"{name}.pos": float(np.rad2deg(data.qpos[model.joint(name).qposadr.item()]))
+        f"{name}.pos": float(np.rad2deg(data.qpos[model.joint(name).qposadr.item()]) - offsets[name])
         for name in JOINTS[:-1]
     }
     low, high = model.jnt_range[model.joint("gripper").id]
@@ -225,8 +292,10 @@ def action_dict(model: mujoco.MjModel, data: mujoco.MjData) -> dict[str, float]:
 
 def apply_action(model: mujoco.MjModel, data: mujoco.MjData, action: dict[str, float]) -> None:
     """Write follower-style degrees into qpos and forward kinematics."""
+    offsets = arm_offsets()
     for name in JOINTS[:-1]:
-        data.qpos[model.joint(name).qposadr.item()] = np.deg2rad(float(action[f"{name}.pos"]))
+        urdf = float(action[f"{name}.pos"]) + offsets[name]
+        data.qpos[model.joint(name).qposadr.item()] = np.deg2rad(urdf)
     low, high = model.jnt_range[model.joint("gripper").id]
     data.qpos[model.joint("gripper").qposadr.item()] = low + float(action["gripper.pos"]) / 100.0 * (
         high - low
@@ -244,7 +313,8 @@ def follow_grasp(model: mujoco.MjModel, data: mujoco.MjData) -> None:
     global _held
     grip_j = model.joint("gripper")
     low, high = model.jnt_range[grip_j.id]
-    closed = (data.qpos[grip_j.qposadr.item()] - low) / max(high - low, 1e-6) < 0.35
+    # Stay free while the fingers creep onto the barrel, then carry once they hold.
+    closed = (data.qpos[grip_j.qposadr.item()] - low) / max(high - low, 1e-6) < (GRIP_HOLD + 4.0) / 100.0
     if not closed:
         _held = None
         return
@@ -355,6 +425,7 @@ def _from_grid(
     saved = data.qpos.copy()
     roll = model.joint("wrist_roll").qposadr.item()
     low, high = model.jnt_range[model.joint("wrist_roll").id]
+    low_deg, high_deg = float(np.rad2deg(low)), float(np.rad2deg(high))
     flex_i = model.joint("wrist_flex").qposadr.item()
     pose = _load_pose(paths.GRASP_POSE)
     seed_roll = float(pose["wrist_roll"]) if pose and "wrist_roll" in pose else None
@@ -370,11 +441,12 @@ def _from_grid(
                 continue
             arrived = data.qpos.copy()
             for roll_deg in range(-150, 151, 15):
-                delta = _roll_delta(seed_roll, float(roll_deg))
+                actual = float(np.clip(roll_deg, low_deg, high_deg))
+                delta = _roll_delta(seed_roll, actual)
                 if seed_roll is not None and abs(delta) > 70.0:
                     continue
                 data.qpos[:] = arrived
-                data.qpos[roll] = float(np.clip(np.deg2rad(roll_deg), low, high))
+                data.qpos[roll] = float(np.deg2rad(actual))
                 mujoco.mj_forward(model, data)
                 open_pose = data.qpos.copy()
                 score = _pad_score(model, data, marker, short)
@@ -404,11 +476,23 @@ def _jaw_step(model: mujoco.MjModel, data: mujoco.MjData) -> np.ndarray:
     return axis[:2] / norm * 0.016
 
 
+def _grip_qpos(model: mujoco.MjModel, follower_pos: float) -> float:
+    """Gripper joint angle for a follower command in 0 to 100."""
+    low, high = model.jnt_range[model.joint("gripper").id]
+    pos = float(np.clip(follower_pos, 0.0, 100.0))
+    return float(low + pos / 100.0 * (high - low))
+
+
+def _hold_qpos(model: mujoco.MjModel) -> float:
+    """Jaw angle for a light hold, short of the follower's hard stop."""
+    return _grip_qpos(model, GRIP_HOLD)
+
+
 def _roll_delta(seed_deg: float | None, roll_deg: float) -> float:
-    """Signed degree gap from the taught roll, wrapped to [-180, 180]."""
+    """Degree travel from the taught roll. The joint cannot wrap past its stops."""
     if seed_deg is None:
         return 0.0
-    return (roll_deg - seed_deg + 180.0) % 360.0 - 180.0
+    return roll_deg - seed_deg
 
 
 def _best_roll(
@@ -422,13 +506,15 @@ def _best_roll(
     """Best open pose within 70° of the taught wrist roll."""
     roll = model.joint("wrist_roll").qposadr.item()
     low, high = model.jnt_range[model.joint("wrist_roll").id]
+    low_deg, high_deg = float(np.rad2deg(low)), float(np.rad2deg(high))
     picks: list[tuple[float, float, np.ndarray]] = []
     for roll_deg in range(-180, 181, 10):
-        delta = _roll_delta(seed_deg, float(roll_deg))
+        actual = float(np.clip(roll_deg, low_deg, high_deg))
+        delta = _roll_delta(seed_deg, actual)
         if abs(delta) > 70.0:
             continue
         data.qpos[:] = arrived
-        data.qpos[roll] = float(np.clip(np.deg2rad(roll_deg), low, high))
+        data.qpos[roll] = float(np.deg2rad(actual))
         mujoco.mj_forward(model, data)
         score = _pad_score(model, data, marker, short)
         if score >= 0.7:
@@ -453,7 +539,7 @@ def _apply_pose(model: mujoco.MjModel, data: mujoco.MjData, pose: dict[str, floa
         if name == "gripper":
             data.qpos[joint.qposadr.item()] = model.jnt_range[joint.id][1]
         else:
-            data.qpos[joint.qposadr.item()] = float(np.deg2rad(deg))
+            data.qpos[joint.qposadr.item()] = float(np.deg2rad(float(deg) + arm_offsets().get(name, 0.0)))
     data.qvel[:] = 0.0
     mujoco.mj_forward(model, data)
 

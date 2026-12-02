@@ -53,6 +53,9 @@ def main() -> None:
     _smooth_servos(robot)
     try:
         input("Vigilando la hoja (Enter inicia, Ctrl+C detiene)... ")
+        print("yendo a reposo")
+        live.publish({"stage": "servos", "message": "yendo a reposo", "stages": STAGES})
+        _go_rest(robot, model, data, renderer)
         while True:
             _pose_sim(model, data, robot.get_observation())
             live.publish({"stage": "foto", "message": "tomando foto", "stages": STAGES})
@@ -270,6 +273,12 @@ def _smooth_servos(robot) -> None:
     for motor in robot.bus.motors:
         if robot.bus._has_register(motor, "Acceleration"):
             robot.bus.write("Acceleration", motor, SERVO_ACCEL)
+
+
+def _go_rest(robot, model, data, renderer) -> None:
+    """Move the follower from wherever it was left to the parked pose."""
+    goal = {f"{name}.pos": float(park.REST[name]) for name in park.JOINTS}
+    _blend(robot, robot.get_observation(), goal, model, data, renderer, {})
 
 
 def _blend(robot, obs: dict, first: dict[str, float], model, data, renderer, plan: dict) -> None:

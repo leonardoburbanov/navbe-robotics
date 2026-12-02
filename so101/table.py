@@ -48,10 +48,14 @@ def put_calibrated(
     model.geom_size[hit, 0] = model.geom("paper").size[0]
     model.geom_size[hit, 1] = model.geom("paper").size[1]
     mujoco.mj_forward(model, data)
+    _warn_quad(corners)
 
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
     marker = _marker_rect(hsv)
     (cx, cy), (width, height), _ = marker
+    # A highlighter is about 11 cm. A box on only the cap is a few dozen pixels.
+    if max(width, height) < 100:
+        raise RuntimeError("solo se ve un trozo del marcador; espero a ver el cuerpo entero")
     long_deg = _long_deg(marker)
     theta = np.deg2rad(long_deg)
     extent = 0.5 * max(width, height)
@@ -129,6 +133,32 @@ def covered(model: mujoco.MjModel, data: mujoco.MjData) -> bool:
             if abs(corner[0] - paper[0]) >= half[0] or abs(corner[1] - paper[1]) >= half[1]:
                 return False
     return True
+
+
+_quad_warned = False
+
+
+def _warn_quad(corners: np.ndarray) -> None:
+    """The four touched corners have to be a rectangle. A trapezoid warps the marker."""
+    global _quad_warned
+    if _quad_warned:
+        return
+    _quad_warned = True
+    edges = _quad_edges(corners)
+    near, right, far, left = (float(edge) for edge in edges)
+    if abs(near - far) <= 0.015 and abs(left - right) <= 0.015:
+        return
+    cm = " ".join(f"{edge * 100:.1f}" for edge in (near, right, far, left))
+    print(
+        f"[aviso] la hoja calibrada no es un rectangulo ({cm} cm, cerca derecha lejos izquierda). "
+        "Vuelve a tocar las 4 esquinas: uv run python -m so101.calibrate"
+    )
+
+
+def _quad_edges(corners: np.ndarray) -> np.ndarray:
+    """Edge lengths for near, right, far, left, in the saved corner order."""
+    order = ((0, 1), (1, 2), (2, 3), (3, 0))
+    return np.array([float(np.linalg.norm(corners[a] - corners[b])) for a, b in order])
 
 
 def _marker_rect(hsv: np.ndarray) -> cv2.typing.RotatedRect:

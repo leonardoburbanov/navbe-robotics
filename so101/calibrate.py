@@ -52,6 +52,7 @@ def record_tips() -> np.ndarray:
     )
     robot.bus.connect()
     tips: list[np.ndarray] = []
+    joints: list[list[float]] = []
     try:
         present = robot.bus.sync_read("Present_Position")
         pose = {name: float(present[name]) for name in JOINTS}
@@ -66,6 +67,7 @@ def record_tips() -> np.ndarray:
             obs = {f"{name}.pos": float(present[name]) for name in JOINTS}
             tip = tip_from_obs(model, data, obs)
             tips.append(tip)
+            joints.append([float(obs[f"{name}.pos"]) for name in JOINTS])
             print(f"  tip {np.round(tip, 4)}")
     finally:
         if robot.bus.is_connected:
@@ -81,7 +83,7 @@ def record_tips() -> np.ndarray:
     cv2.imwrite(str(paths.CALIB_SHOT), frame)
     tips_arr = np.array(tips, dtype=np.float64)
     paths.TIPS.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(paths.TIPS, tips=tips_arr)
+    np.savez(paths.TIPS, tips=tips_arr, joints=np.array(joints, dtype=np.float64))
     print(f"tips -> {paths.TIPS}")
     print(f"foto -> {paths.CALIB_SHOT}")
     return tips_arr
@@ -151,8 +153,16 @@ def finish(tips: np.ndarray) -> None:
     )
     check = cv2.perspectiveTransform(pixels.reshape(1, -1, 2), homography).reshape(-1, 2)
     err = np.linalg.norm(check - robot_xy, axis=1)
+    order = ((0, 1), (1, 2), (2, 3), (3, 0))
+    edges = [float(np.linalg.norm(robot_xy[a] - robot_xy[b])) for a, b in order]
     print(f"guardado {paths.CALIB}")
     print(f"error_xy_m={np.round(err, 4)}")
+    print(
+        "lados_cm cerca derecha lejos izquierda: "
+        + " ".join(f"{edge * 100:.1f}" for edge in edges)
+    )
+    if abs(edges[0] - edges[2]) > 0.015 or abs(edges[1] - edges[3]) > 0.015:
+        print("[aviso] esos lados no cierran un rectangulo. Repite las 4 esquinas con la punta en la hoja.")
 
 
 def main() -> None:
