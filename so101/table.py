@@ -24,6 +24,36 @@ def pixel_to_xy(homography: np.ndarray, pixels: np.ndarray) -> np.ndarray:
     return cv2.perspectiveTransform(pts, homography).reshape(-1, 2)
 
 
+def xy_to_pixel(homography: np.ndarray, xy: np.ndarray) -> np.ndarray:
+    """Map robot XY meters (N,2) back to image pixels."""
+    pts = np.asarray(xy, dtype=np.float64).reshape(1, -1, 2)
+    return cv2.perspectiveTransform(pts, np.linalg.inv(homography)).reshape(-1, 2)
+
+
+def draw_grasp_reticle(
+    frame_bgr: np.ndarray,
+    homography: np.ndarray,
+    pick_xy: list[float],
+    yaw_deg: float,
+) -> np.ndarray:
+    """Draw the cyan [ + ] jaw-closing reticle at the planned pinch center."""
+    out = frame_bgr.copy()
+    center = np.asarray(pick_xy, dtype=np.float64)
+    rad = np.deg2rad(yaw_deg)
+    # Short axis (closing line) is along [cos(yaw), sin(yaw)].
+    closing = np.array([np.cos(rad), np.sin(rad)]) * 0.022
+    pts = xy_to_pixel(homography, np.vstack([center, center - closing, center + closing]))
+    cx, cy = int(round(pts[0, 0])), int(round(pts[0, 1]))
+    p0 = (int(round(pts[1, 0])), int(round(pts[1, 1])))
+    p1 = (int(round(pts[2, 0])), int(round(pts[2, 1])))
+    cyan = (255, 220, 0)
+    cv2.line(out, p0, p1, cyan, 1, cv2.LINE_AA)
+    cv2.drawMarker(out, (cx, cy), cyan, cv2.MARKER_CROSS, 12, 2, cv2.LINE_AA)
+    cv2.circle(out, p0, 4, cyan, -1, cv2.LINE_AA)
+    cv2.circle(out, p1, 4, cyan, -1, cv2.LINE_AA)
+    return out
+
+
 def put_calibrated(
     model: mujoco.MjModel,
     data: mujoco.MjData,

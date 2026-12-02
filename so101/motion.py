@@ -336,6 +336,52 @@ def follow_grasp(model: mujoco.MjModel, data: mujoco.MjData) -> None:
     mujoco.mj_forward(model, data)
 
 
+def verify_in_physics(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    frames: list[dict[str, float]],
+    plan: dict,
+) -> dict:
+    """Step real MuJoCo contact physics (mj_step) through the lift to verify grasp."""
+    sim = mujoco.MjData(model)
+    sim.qpos[:] = data.qpos
+    sim.qvel[:] = 0.0
+    mujoco.mj_forward(model, sim)
+
+    start_z = float(sim.geom("marker").xpos[2])
+    end_i = len(frames)
+    for seg in plan.get("segments") or []:
+        if seg["name"] == "agarre → hover":
+            end_i = min(len(frames), int(seg["end"]) + 1)
+            break
+
+    offsets = arm_offsets()
+    grip_low, grip_high = model.jnt_range[model.joint("gripper").id]
+    act_ids = [model.actuator(name).id for name in JOINTS]
+    substeps = max(1, int(round(DT / float(model.opt.timestep))))
+
+    max_z = start_z
+    for action in frames[:end_i]:
+        for name, act_id in zip(JOINTS[:-1], act_ids[:-1]):
+            sim.ctrl[act_id] = np.deg2rad(float(action[f"{name}.pos"]) + offsets[name])
+        sim.ctrl[act_ids[-1]] = grip_low + float(action["gripper.pos"]) / 100.0 * (
+            grip_high - grip_low
+        )
+        for _ in range(substeps):
+            mujoco.mj_step(model, sim)
+        z = float(sim.geom("marker").xpos[2])
+        if z > max_z:
+            max_z = z
+
+    lift_m = max_z - start_z
+    pos = sim.geom("marker").xpos
+    return {
+        "lifted": lift_m > 0.02,
+        "lift_m": round(lift_m, 4),
+        "final_xy": [float(pos[0]), float(pos[1])],
+    }
+
+
 def marker_xy(model: mujoco.MjModel, data: mujoco.MjData) -> list[float]:
     """Current marker center XY in meters."""
     center = data.geom("marker").xpos

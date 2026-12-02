@@ -55,24 +55,21 @@ def jpeg_b64(frame_bgr) -> str:
     return base64.standard_b64encode(buf.tobytes()).decode("ascii")
 
 
-def ask(prompt: str, photo_b64: str) -> str:
-    """Send one overhead photo and a prompt. Return the text reply."""
+def ask_images(prompt: str, photos_b64: list[str], max_tokens: int = 250) -> str:
+    """Send one or more overhead photos and a prompt. Return the text reply."""
+    content: list[dict] = [{"type": "text", "text": prompt}]
+    for photo_b64 in photos_b64:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{photo_b64}"},
+            }
+        )
     body = json.dumps(
         {
             "model": MODEL,
-            "max_tokens": 200,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{photo_b64}"},
-                        },
-                    ],
-                }
-            ],
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": content}],
         }
     ).encode()
     request = urllib.request.Request(
@@ -86,6 +83,11 @@ def ask(prompt: str, photo_b64: str) -> str:
     with urllib.request.urlopen(request) as response:
         reply = json.load(response)
     return _message_text(reply["choices"][0]["message"])
+
+
+def ask(prompt: str, photo_b64: str) -> str:
+    """Send one overhead photo and a prompt. Return the text reply."""
+    return ask_images(prompt, [photo_b64], max_tokens=200)
 
 
 def decide(photo_b64: str, context: str = "") -> dict:
@@ -124,6 +126,42 @@ def decide(photo_b64: str, context: str = "") -> dict:
         ):
             return data
     raise RuntimeError(f"respuesta vacía o fuera de las dos frases: {last!r}")
+
+
+def ground_grasp(photo_b64: str) -> dict:
+    """Ask the VLM for normalized 2D image coordinates (u, v) and yaw of the highlighter."""
+    prompt = (
+        "Locate the yellow highlighter barrel in this overhead photo.\n"
+        "Answer with JSON only, no markdown:\n"
+        '{"u": <0..1 left to right>, "v": <0..1 top to bottom>, "yaw_deg": <-90..90>}\n'
+        "(u, v) must be the center of the yellow barrel, not the blue cap."
+    )
+    raw = _strip_fence(ask(prompt, photo_b64))
+    data = json.loads(raw)
+    return {
+        "u": float(np.clip(data["u"], 0.0, 1.0)),
+        "v": float(np.clip(data["v"], 0.0, 1.0)),
+        "yaw_deg": float(data["yaw_deg"]),
+    }
+
+
+def diagnose_attempt(before_b64: str, after_b64: str, outcome: dict) -> dict:
+    """Compare before (with cyan [ + ] reticle) and after photos to diagnose a grasp."""
+    prompt = (
+        "Image 1 is before the grasp (cyan + is the planned pinch center, cyan line is jaw closing).\n"
+        "Image 2 is after the attempt.\n"
+        f"Servo telemetry: {json.dumps(outcome)}\n"
+        "Answer with JSON only, no markdown:\n"
+        '{"succeeded": true or false, "cause": "<short root cause>", "fix": "<short next adjustment>"}'
+    )
+    raw = _strip_fence(ask_images(prompt, [before_b64, after_b64], max_tokens=220))
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict) and "succeeded" in data:
+            return data
+    except json.JSONDecodeError:
+        pass
+    return {"succeeded": False, "cause": raw or "empty reply", "fix": ""}
 
 
 def _message_text(message: dict) -> str:
