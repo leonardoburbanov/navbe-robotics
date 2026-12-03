@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { BotSprite, type BotMood } from "@/components/BotSprite";
+import { So101Viewer } from "@/components/So101Viewer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -43,10 +44,12 @@ function pilotRank(doneCount: number): string {
 export function Journey({
   status,
   connected,
+  joints,
   onNavigate,
 }: {
   status: SetupStatus | null;
   connected: boolean;
+  joints?: Record<string, number>;
   onNavigate: (view: View) => void;
 }) {
   const missions: Mission[] = [
@@ -135,99 +138,100 @@ export function Journey({
 
   return (
     <div className="grid gap-5">
-      {/* Navbe Robots Space HUD Hero with Bot Copilot */}
+      {/* Navbe Robots Space HUD Hero with Bot Copilot + Live 3D LeRobot SO-101 */}
       <Card className="hud-frame overflow-hidden border-border bg-card">
-        <CardContent className="flex flex-col gap-6 py-6 md:flex-row md:items-center md:justify-between">
-          <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-            <div className="flex flex-col items-center gap-2 self-center sm:w-36 sm:shrink-0">
+        <CardContent className="grid gap-6 py-6 lg:grid-cols-[1.15fr_0.85fr] lg:items-center">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
               <BotSprite
                 mood={botMood}
                 tint={botMood === "happy" ? "#7ec3e6" : "#9fb4ff"}
-                size={96}
+                size={68}
                 label="Copiloto Bot de Navbe Robots"
               />
-              <span className="rounded-lg border border-callline bg-secondary px-2.5 py-1 text-center font-mono text-[11px] leading-snug text-foreground">
-                {botSay}
-              </span>
-            </div>
-
-            <div className="max-w-xl space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline" className="border-callline font-mono text-soft">
-                  LeRobot SO-101 · LVL {completedCore}/{coreMissions.length}
-                </Badge>
-                <span className="font-mono text-xs text-muted-foreground">{pilotRank(completedCore)}</span>
-              </div>
-
-              {!connected ? (
-                <>
-                  <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
-                    Enciende la consola local para <span className="navbe-grad-text">despertar tu LeRobot SO-101</span>
-                  </h2>
-                  <p className="text-sm text-muted-foreground">
-                    Conecta USB y energía del brazo, luego ejecuta este comando en la raíz del proyecto:
-                  </p>
-                  <div className="inline-flex items-center gap-2 rounded-lg border border-callline bg-secondary px-3 py-2 font-mono text-xs text-cyan">
-                    <Terminal className="h-3.5 w-3.5" />
-                    <span>uv run python -m so101.serve</span>
-                  </div>
-                </>
-              ) : nextMission ? (
-                <>
-                  <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
-                    Siguiente misión: <span className="navbe-grad-text">{nextMission.title}</span>
-                  </h2>
-                  <p className="text-sm text-muted-foreground">{nextMission.why}</p>
-                </>
-              ) : (
-                <>
-                  <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
-                    Tu LeRobot SO-101 está <span className="navbe-grad-text">listo para la Arena</span>
-                  </h2>
-                  <p className="text-sm text-muted-foreground">
-                    Todas las misiones base están completas. Prueba el Ojo IA o inicia el ciclo autónomo.
-                  </p>
-                </>
-              )}
-
-              {/* Segmented readiness meter */}
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between font-mono text-xs text-muted-foreground">
-                  <span>Preparación del robot</span>
-                  <span>{Math.round((completedCore / coreMissions.length) * 100)}%</span>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline" className="border-callline font-mono text-soft">
+                    LeRobot SO-101 · LVL {completedCore}/{coreMissions.length}
+                  </Badge>
+                  <span className="font-mono text-xs text-muted-foreground">{pilotRank(completedCore)}</span>
                 </div>
-                <div
-                  className={`pbar ${pbarTone}`}
-                  role="meter"
-                  aria-valuemin={0}
-                  aria-valuemax={coreMissions.length}
-                  aria-valuenow={completedCore}
-                >
-                  {coreMissions.map((m) => (
-                    <span key={m.id} className={m.done ? "on" : undefined} title={`${m.code} · ${m.title}`} />
-                  ))}
-                </div>
+                <p className="inline-block rounded-lg border border-callline bg-secondary px-2.5 py-1 font-mono text-[11px] leading-snug text-foreground">
+                  {botSay}
+                </p>
               </div>
             </div>
-          </div>
 
-          <div className="flex flex-col gap-2 sm:flex-row md:flex-col md:shrink-0">
-            {nextMission ? (
-              <Button size="lg" className="btn-navbe border-0 font-semibold" onClick={() => onNavigate(nextMission.target)}>
-                {nextMission.cta}
-                <ArrowRight className="ml-1.5 h-4 w-4" />
-              </Button>
+            {!connected ? (
+              <div className="space-y-2.5">
+                <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
+                  Enciende la consola local para <span className="navbe-grad-text">despertar tu LeRobot SO-101</span>
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Conecta USB y energía del brazo, luego ejecuta este comando en la raíz del proyecto:
+                </p>
+                <div className="inline-flex items-center gap-2 rounded-lg border border-callline bg-secondary px-3 py-2 font-mono text-xs text-cyan">
+                  <Terminal className="h-3.5 w-3.5" />
+                  <span>uv run python -m so101.serve</span>
+                </div>
+              </div>
+            ) : nextMission ? (
+              <div className="space-y-2">
+                <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
+                  Siguiente misión: <span className="navbe-grad-text">{nextMission.title}</span>
+                </h2>
+                <p className="text-sm text-muted-foreground">{nextMission.why}</p>
+              </div>
             ) : (
-              <Button size="lg" className="btn-navbe border-0 font-semibold" onClick={() => onNavigate("monitor")}>
-                <Play className="mr-1.5 h-4 w-4" />
-                Entrar a la Arena
-              </Button>
+              <div className="space-y-2">
+                <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
+                  Tu LeRobot SO-101 está <span className="navbe-grad-text">listo para la Arena</span>
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Todas las misiones base están completas. Prueba el Ojo IA o inicia el ciclo autónomo.
+                </p>
+              </div>
             )}
-            <Button variant="outline" className="border-callline" onClick={() => onNavigate("vision")}>
-              <Eye className="mr-1.5 h-4 w-4" />
-              Probar Ojo IA
-            </Button>
+
+            {/* Segmented readiness meter */}
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between font-mono text-xs text-muted-foreground">
+                <span>Preparación del robot</span>
+                <span>{Math.round((completedCore / coreMissions.length) * 100)}%</span>
+              </div>
+              <div
+                className={`pbar ${pbarTone}`}
+                role="meter"
+                aria-valuemin={0}
+                aria-valuemax={coreMissions.length}
+                aria-valuenow={completedCore}
+              >
+                {coreMissions.map((m) => (
+                  <span key={m.id} className={m.done ? "on" : undefined} title={`${m.code} · ${m.title}`} />
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              {nextMission ? (
+                <Button size="lg" className="btn-navbe border-0 font-semibold" onClick={() => onNavigate(nextMission.target)}>
+                  {nextMission.cta}
+                  <ArrowRight className="ml-1.5 h-4 w-4" />
+                </Button>
+              ) : (
+                <Button size="lg" className="btn-navbe border-0 font-semibold" onClick={() => onNavigate("monitor")}>
+                  <Play className="mr-1.5 h-4 w-4" />
+                  Entrar a la Arena
+                </Button>
+              )}
+              <Button variant="outline" size="lg" className="border-callline" onClick={() => onNavigate("vision")}>
+                <Eye className="mr-1.5 h-4 w-4" />
+                Probar Ojo IA
+              </Button>
+            </div>
           </div>
+
+          <So101Viewer joints={joints} />
         </CardContent>
       </Card>
 
