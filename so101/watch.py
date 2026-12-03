@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -39,10 +40,15 @@ HOLD_SEGMENTS = {
 STAGES = ["foto", "homografia", "dentro", "frase", "postura", "trayectoria", "servos"]
 
 
-def main() -> None:
-    """Watch the sheet every few seconds and smoothly return the marker when outside."""
+def main(stop: threading.Event | None = None) -> None:
+    """Watch the sheet every few seconds and smoothly return the marker when outside.
+
+    The CLI waits for Enter. The web panel passes stop, which ends the loop between cycles.
+    """
     demo = "--demo" in sys.argv
     live.start()
+    interactive = stop is None
+    stop = stop or threading.Event()
     if demo:
         _run_demo()
         return
@@ -70,11 +76,12 @@ def main() -> None:
     robot.connect()
     _smooth_servos(robot)
     try:
-        input("Vigilando la hoja (Enter inicia, Ctrl+C detiene)... ")
+        if interactive:
+            input("Vigilando la hoja (Enter inicia, Ctrl+C detiene)... ")
         print("yendo a reposo")
         live.publish({"stage": "servos", "message": "yendo a reposo", "stages": STAGES})
         _go_rest(robot, model, data, renderer)
-        while True:
+        while not stop.is_set():
             _pose_sim(model, data, robot.get_observation())
             live.publish({"stage": "foto", "message": "tomando foto", "stages": STAGES})
             frame = see.latest_frame(cam)
@@ -191,7 +198,9 @@ def main() -> None:
             print(f"ejecutando ({len(frames)} frames, {len(frames) * motion.DT:.1f}s) -> {trial.name}")
             live.publish({"stage": "servos", "message": "mezclando desde pose actual", "trial": trial.name})
             _blend(robot, obs, frames[0], model, data, renderer, plan)
-            play_info = _play(robot, frames, model, data, renderer, plan, cam=cam, H=H_mat, trial=trial)
+            play_info = _play(
+                robot, frames, model, data, renderer, plan, cam=cam, H=H_mat, trial=trial, stop=stop
+            )
             after_frame = see.latest_frame(cam)
             _save_outcome(trial, after_frame, play_info, phys)
             live.publish({"stage": "foto", "message": "ciclo listo", "s": 1.0})
@@ -202,6 +211,7 @@ def main() -> None:
     finally:
         cam.disconnect()
         robot.disconnect()
+        live.publish({"stage": "idle", "message": "monitoreo detenido"})
 
 
 def _run_demo() -> None:
@@ -352,6 +362,7 @@ def _play(
     cam=None,
     H: np.ndarray | None = None,
     trial: Path | None = None,
+    stop: threading.Event | None = None,
 ) -> dict:
     """Send the recorded targets at the same rate as the sim with contact-aware grasp."""
     segments = plan.get("segments") or []
@@ -365,6 +376,8 @@ def _play(
     hover_end = next((int(seg["end"]) for seg in segments if seg["name"] == "hover → cerca"), -1)
 
     for i, raw_action in enumerate(frames):
+        if stop is not None and stop.is_set():
+            break
         started = time.perf_counter()
         seg_name = ""
         for seg in segments:

@@ -4,6 +4,7 @@ Manual pass (servos free): touch the four paper corners with the tip, then click
 Torque pass (--hover): click the sheet corners on a clean photo with the arm parked, jog four
 probe points on the table with W/S and click the physical tip, then fit the camera-robot homography.
 
+Every interaction goes through an Operator, so the same steps run from the console or the panel.
 Tips are saved after the manual pass, so you can rerun only the clicks:
   uv run python -m so101.calibrate --clicks
 """
@@ -17,13 +18,13 @@ import time
 import cv2
 import mujoco
 import numpy as np
-import pygame
 
 from so101 import motion
 from so101 import park
 from so101 import paths
 from so101 import see
 from so101 import table
+from so101.operator import Cancelled, ConsoleOperator, Operator
 
 try:
     from lerobot.robots.so101_follower import SO101Follower, SO101FollowerConfig
@@ -54,7 +55,7 @@ def tip_from_obs(model: mujoco.MjModel, data: mujoco.MjData, obs: dict) -> np.nd
     return data.geom("pad_fixed").xpos.copy()
 
 
-def record_tips() -> np.ndarray:
+def record_tips(op: Operator) -> np.ndarray:
     """Free the follower, save four tip poses, and grab one overhead photo."""
     park.require_serial(PORT)
     model, data = motion.load()
@@ -69,18 +70,17 @@ def record_tips() -> np.ndarray:
         pose = {name: float(present[name]) for name in JOINTS}
         robot.bus.sync_write("Goal_Position", pose)
         robot.bus.enable_torque()
-        print("Sujeta el follower.")
-        input("Enter suelta los servos para moverlo a mano... ")
+        op.pause("Sujeta el follower. Enter suelta los servos para moverlo a mano.")
         robot.bus.disable_torque(num_retry=5)
         for label in CORNERS:
-            input(f"Pon la punta en {label}. Enter guarda. ")
+            op.pause(f"Pon la punta en {label}. Enter guarda.")
             present = robot.bus.sync_read("Present_Position")
             obs = {f"{name}.pos": float(present[name]) for name in JOINTS}
             tip = tip_from_obs(model, data, obs)
             tips.append(tip)
             joints.append([float(obs[f"{name}.pos"]) for name in JOINTS])
             print(f"  tip {np.round(tip, 4)}")
-        input("Lleva el brazo fuera de la hoja (reposo) y pulsa Enter para la foto... ")
+        op.pause("Lleva el brazo fuera de la hoja (reposo) y pulsa Enter para la foto.")
     finally:
         if robot.bus.is_connected:
             robot.bus.disconnect(disable_torque=True)
@@ -101,55 +101,30 @@ def record_tips() -> np.ndarray:
     return tips_arr
 
 
-def click_corners(frame_bgr: np.ndarray) -> np.ndarray:
-    """Ask for four pixel clicks on the overhead photo, same corner order."""
-    rgb = np.ascontiguousarray(frame_bgr[:, :, ::-1])
-    h, w = rgb.shape[:2]
-    pygame.init()
-    screen = pygame.display.set_mode((w, h))
-    pygame.display.set_caption("clic 4 esquinas | z deshace | q cancela")
-    font = pygame.font.SysFont("consolas", 22)
-    clock = pygame.time.Clock()
-    points: list[tuple[int, int]] = []
-    try:
-        while len(points) < 4:
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
-                    raise SystemExit("calibracion cancelada")
-                if event.type == pygame.KEYDOWN:
-                    if event.key == pygame.K_q:
-                        raise SystemExit("calibracion cancelada")
-                    if event.key == pygame.K_z and points:
-                        points.pop()
-                        print("deshecho")
-                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    points.append(event.pos)
-                    print(f"pixel {CORNERS[len(points) - 1]}: {event.pos}")
-            surface = pygame.image.frombuffer(rgb.tobytes(), (w, h), "RGB")
-            screen.blit(surface, (0, 0))
-            for i, point in enumerate(points):
-                pygame.draw.circle(screen, (0, 220, 0), point, 8)
-                screen.blit(font.render(str(i + 1), True, (0, 255, 0)), (point[0] + 10, point[1] - 10))
-            label = CORNERS[len(points)] if len(points) < 4 else "listo"
-            screen.blit(font.render(f"clic {label}   (z deshace)", True, (255, 255, 0)), (8, 8))
-            pygame.display.flip()
-            clock.tick(30)
-    finally:
-        pygame.quit()
+def _collect_clicks(op: Operator, frame_bgr: np.ndarray, count: int) -> np.ndarray:
+    """Collect pixel clicks in CORNERS order. The undo action removes the last click."""
+    points: list[tuple[float, float]] = []
+    while len(points) < count:
+        label = CORNERS[len(points)]
+        pick = op.pick(frame_bgr, f"clic {label}   (z deshace)", {"click", "undo"})
+        if pick.kind == "undo":
+            if points:
+                points.pop()
+                print("deshecho")
+            continue
+        points.append((pick.x, pick.y))
+        print(f"pixel {label}: ({pick.x:.0f}, {pick.y:.0f})")
     return np.array(points, dtype=np.float64)
 
 
-def finish(tips: np.ndarray) -> None:
+def finish(tips: np.ndarray, op: Operator) -> None:
     """Build the homography from saved tips and four photo clicks."""
     if not paths.CALIB_SHOT.is_file():
         raise SystemExit(f"falta la foto {paths.CALIB_SHOT.name}. Corre sin --clicks primero.")
     frame = cv2.imread(str(paths.CALIB_SHOT))
     if frame is None:
         raise SystemExit(f"no pude leer {paths.CALIB_SHOT}")
-    print("Abre la ventana pygame. Clic las 4 esquinas en orden:")
-    for label in CORNERS:
-        print(f"  {label}")
-    pixels = click_corners(frame)
+    pixels = _collect_clicks(op, frame, 4)
     robot_xy = tips[:, :2].astype(np.float64)
     homography, mask = cv2.findHomography(pixels, robot_xy, method=0)
     if homography is None:
@@ -190,6 +165,7 @@ def _move_smooth(robot, target: dict[str, float], seconds: float = 1.6) -> None:
 
 
 def _probe_point(
+    op: Operator,
     cam,
     robot,
     model: mujoco.MjModel,
@@ -212,41 +188,20 @@ def _probe_point(
         return see.latest_frame(cam)
 
     frame = move_and_look()
-    rgb = np.ascontiguousarray(frame[:, :, ::-1])
-    h, w = rgb.shape[:2]
-    pygame.init()
-    screen = pygame.display.set_mode((w, h))
-    pygame.display.set_caption(f"{label} | W sube | S baja | clic en la punta | q cancela")
-    font = pygame.font.SysFont("consolas", 22)
-    clock = pygame.time.Clock()
-    try:
-        while True:
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_q):
-                    raise SystemExit("calibracion cancelada")
-                if event.type == pygame.KEYDOWN and event.key in (pygame.K_s, pygame.K_w):
-                    step = PROBE_STEP if event.key == pygame.K_w else -PROBE_STEP
-                    z = max(z + step, PROBE_MIN_Z)
-                    rgb = np.ascontiguousarray(move_and_look()[:, :, ::-1])
-                    print(f"  {label} z_cmd={z * 1000:.1f} mm")
-                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    tip = tip_from_obs(model, data, robot.get_observation())
-                    print(f"  {label} tip={np.round(tip, 4)} pixel={event.pos}")
-                    return tip, (float(event.pos[0]), float(event.pos[1]))
-            surface = pygame.image.frombuffer(rgb.tobytes(), (w, h), "RGB")
-            screen.blit(surface, (0, 0))
-            screen.blit(
-                font.render(f"{label}  z={z * 1000:.0f} mm  (W/S altura, clic = punta)", True, (255, 255, 0)),
-                (8, 8),
-            )
-            pygame.display.flip()
-            clock.tick(30)
-    finally:
-        pygame.quit()
+    while True:
+        pick = op.pick(frame, f"{label}  z={z * 1000:.0f} mm  (W/S altura, clic = punta)", {"click", "s", "w"})
+        if pick.kind == "click":
+            tip = tip_from_obs(model, data, robot.get_observation())
+            print(f"  {label} tip={np.round(tip, 4)} pixel=({pick.x:.0f}, {pick.y:.0f})")
+            return tip, (pick.x, pick.y)
+        step = PROBE_STEP if pick.kind == "w" else -PROBE_STEP
+        z = max(z + step, PROBE_MIN_Z)
+        frame = move_and_look()
 
 
-def calibrate_hover() -> None:
+def calibrate_hover(op: Operator | None = None) -> None:
     """Torque-on calibration: clean sheet corners, then a camera-robot homography from 4 table probes."""
+    op = op or ConsoleOperator()
     park.require_serial(PORT)
     model, data = motion.load()
     rest = {f"{name}.pos": float(park.REST[name]) for name in JOINTS}
@@ -264,15 +219,16 @@ def calibrate_hover() -> None:
         # Arm parked = out of the overhead view, so the sheet corners are clicked on a clean photo.
         _move_smooth(robot, rest)
         time.sleep(0.4)
-        sheet_pixels = click_corners(see.latest_frame(cam))
+        sheet_pixels = _collect_clicks(op, see.latest_frame(cam), 4)
         probe_tips: list[np.ndarray] = []
         probe_pixels: list[tuple[float, float]] = []
         for k, xy in enumerate(PROBE_XY):
-            tip, pixel = _probe_point(cam, robot, model, data, xy, f"sonda {k + 1}/4")
+            tip, pixel = _probe_point(op, cam, robot, model, data, xy, f"sonda {k + 1}/4")
             probe_tips.append(tip)
             probe_pixels.append(pixel)
         _move_smooth(robot, rest)
     finally:
+        op.close()
         cam.disconnect()
         if robot.is_connected:
             robot.disconnect()
@@ -306,8 +262,9 @@ def calibrate_hover() -> None:
     print("lados_cm cerca derecha lejos izquierda: " + " ".join(f"{e * 100:.1f}" for e in edges))
 
 
-def calibrate_touch_z() -> None:
+def calibrate_touch_z(op: Operator | None = None) -> None:
     """Torque-on Z jog: lower pad_fixed in 2 mm steps until it touches the paper at 4 corners."""
+    op = op or ConsoleOperator()
     if not paths.CALIB.is_file():
         raise SystemExit(f"falta {paths.CALIB}. Corre primero sin flags o con --hover.")
     park.require_serial(PORT)
@@ -333,27 +290,27 @@ def calibrate_touch_z() -> None:
             x, y = float(tips[idx, 0]), float(tips[idx, 1])
             z = float(tips[idx, 2]) + 0.020
             while True:
-                q = motion._solve_point(
-                    model, data, np.array([x, y, z]), pitch_world, roll, closed
-                )
+                q = motion._solve_point(model, data, np.array([x, y, z]), pitch_world, roll, closed)
                 data.qpos[:] = q
                 mujoco.mj_forward(model, data)
                 _move_smooth(robot, motion.action_dict(model, data), seconds=0.45)
-                obs = robot.get_observation()
-                tip = tip_from_obs(model, data, obs)
-                cmd = input(f"  {label} z_cmd={z * 1000:.1f}mm pad_z={tip[2] * 1000:.1f}mm [s/w/Enter/q]: ").strip().lower()
-                if cmd == "q":
-                    raise SystemExit("calibracion Z cancelada")
-                if cmd == "s":
+                tip = tip_from_obs(model, data, robot.get_observation())
+                pick = op.pick(
+                    None,
+                    f"  {label} z_cmd={z * 1000:.1f}mm pad_z={tip[2] * 1000:.1f}mm [s/w/Enter/q]:",
+                    {"s", "w", "enter"},
+                )
+                if pick.kind == "s":
                     z -= 0.002
-                elif cmd == "w":
+                elif pick.kind == "w":
                     z += 0.002
-                elif cmd == "":
+                else:
                     tips[idx, 2] = float(tip[2])
                     print(f"    guardado {label}: z={tip[2] * 1000:.1f} mm")
                     break
         _move_smooth(robot, {f"{name}.pos": float(park.REST[name]) for name in JOINTS})
     finally:
+        op.close()
         if robot.is_connected:
             robot.disconnect()
 
@@ -363,21 +320,24 @@ def calibrate_touch_z() -> None:
     print(f"guardado Z de contacto en {paths.CALIB}: {[round(v * 1000, 1) for v in tips[:, 2]]} mm")
 
 
-def calibrate_zero_pose() -> None:
+def calibrate_zero_pose(op: Operator | None = None) -> None:
     """Record per-joint offsets between the physical CAD zero pose and LeRobot degrees."""
+    op = op or ConsoleOperator()
     park.require_serial(PORT)
     robot = SO101Follower(
         SO101FollowerConfig(port=PORT, id=ROBOT_ID, disable_torque_on_disconnect=False)
     )
     robot.bus.connect()
     try:
-        print("Sujeta el brazo. Enter suelta los servos para ponerlo en la pose cero del CAD")
-        print("(base centrada, brazo superior vertical, antebrazo horizontal, muñeca recta).")
-        input("Enter suelta los servos... ")
+        op.pause(
+            "Sujeta el brazo. Enter suelta los servos para ponerlo en la pose cero del CAD "
+            "(base centrada, brazo superior vertical, antebrazo horizontal, muñeca recta)."
+        )
         robot.bus.disable_torque(num_retry=5)
-        input("Sostén la pose cero del CAD y pulsa Enter para guardar... ")
+        op.pause("Sostén la pose cero del CAD y pulsa Enter para guardar.")
         present = robot.bus.sync_read("Present_Position")
     finally:
+        op.close()
         if robot.bus.is_connected:
             robot.bus.disconnect(disable_torque=True)
 
@@ -404,27 +364,33 @@ def _retip_saved() -> np.ndarray:
     )
 
 
-def main() -> None:
-    """Run full calib, --clicks, --hover (torque-on camera-robot fit), --touch-z, or --zero-pose."""
+def _dispatch(op: Operator) -> None:
+    """Run the step selected by the command-line flags."""
     if "--zero-pose" in sys.argv:
-        calibrate_zero_pose()
-        return
-    if "--touch-z" in sys.argv:
-        calibrate_touch_z()
-        return
-    if "--hover" in sys.argv:
-        calibrate_hover()
-        return
-    only_clicks = "--clicks" in sys.argv
-    if only_clicks:
+        calibrate_zero_pose(op)
+    elif "--touch-z" in sys.argv:
+        calibrate_touch_z(op)
+    elif "--hover" in sys.argv:
+        calibrate_hover(op)
+    elif "--clicks" in sys.argv:
         if not paths.TIPS.is_file():
             raise SystemExit(f"falta {paths.TIPS}. Corre sin --clicks para tocar las esquinas.")
         tips = _retip_saved()
         print(f"tips cargados {tips.shape}")
-        finish(tips)
-        return
-    tips = record_tips()
-    finish(tips)
+        finish(tips, op)
+    else:
+        finish(record_tips(op), op)
+
+
+def main() -> None:
+    """Run full calib, --clicks, --hover, --touch-z, or --zero-pose from the console."""
+    op = ConsoleOperator()
+    try:
+        _dispatch(op)
+    except Cancelled as error:
+        print(f"[cancelado] {error}")
+    finally:
+        op.close()
 
 
 if __name__ == "__main__":
