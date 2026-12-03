@@ -43,8 +43,16 @@ def main() -> None:
                 pose = {name: float(action[f"{name}.pos"]) for name in JOINTS}
                 paths.GRASP_POSE.parent.mkdir(parents=True, exist_ok=True)
                 paths.GRASP_POSE.write_text(json.dumps(pose, indent=2), encoding="utf-8")
+                profile = (
+                    json.loads(paths.PROFILE.read_text(encoding="utf-8"))
+                    if paths.PROFILE.is_file()
+                    else {}
+                )
+                profile["gripper_hold"] = round(max(4.0, float(pose["gripper"])), 2)
+                profile.setdefault("gripper_open", 65.0)
+                paths.PROFILE.write_text(json.dumps(profile, indent=2), encoding="utf-8")
                 print(json.dumps(pose, indent=2))
-                print(f"Guardado en {paths.GRASP_POSE}")
+                print(f"Guardado en {paths.GRASP_POSE} y {paths.PROFILE}")
                 return
             time.sleep(DT)
     finally:

@@ -24,11 +24,13 @@ ROBOT_ID = "follower"
 SERVO_ACCEL = 80
 POLL_SECONDS = 3.0
 # Closed-loop gripper contact thresholds in follower 0..100 units.
-GRIP_CONTACT_LAG = 3.5
+GRIP_CONTACT_LAG = 4.0
 GRIP_RELIEF = 1.5
 GRIP_AIR_LIMIT = 3.0
+GRIP_PINCH_ZONE = 32.0
+GRIP_STALL_STEP = 0.35
 HOLD_SEGMENTS = {
-    "casi → cerrar",
+    "abrir → cerrar",
     "asentar",
     "agarre → hover",
     "hover → crucero",
@@ -58,7 +60,12 @@ def main() -> None:
     renderer = motion.make_renderer(model)
     cam = see.open_cam()
     robot = SO101Follower(
-        SO101FollowerConfig(port=PORT, id=ROBOT_ID, disable_torque_on_disconnect=False)
+        SO101FollowerConfig(
+            port=PORT,
+            id=ROBOT_ID,
+            disable_torque_on_disconnect=False,
+            position_p_coefficient=24,
+        )
     )
     robot.connect()
     _smooth_servos(robot)
@@ -155,11 +162,17 @@ def main() -> None:
 
             obs = robot.get_observation()
             live.publish({"stage": "postura", "message": "resolviendo trayectoria"})
-            frames, plan = motion.track(model, data)
+            frames, plan = motion.track(model, data, z_plane=layout.get("z_plane"))
             phys = motion.verify_in_physics(model, data, frames, plan)
             print(f"[fisica] lift={phys['lift_m'] * 100:.1f} cm lifted={phys['lifted']}")
+            H_mat = np.asarray(layout["H"], dtype=np.float64)
             layout["drawn"] = table.draw_grasp_reticle(
-                layout["drawn"], np.asarray(layout["H"]), plan["pick_xy"], layout["yaw_deg"]
+                layout["drawn"],
+                H_mat,
+                plan["pick_xy"],
+                layout["yaw_deg"],
+                pad_fixed_xy=plan.get("pad_fixed_xy"),
+                pad_jaw_xy=plan.get("pad_jaw_xy"),
             )
             sim_jpeg = motion.render_jpeg(renderer, data)
             live.publish(
@@ -178,7 +191,7 @@ def main() -> None:
             print(f"ejecutando ({len(frames)} frames, {len(frames) * motion.DT:.1f}s) -> {trial.name}")
             live.publish({"stage": "servos", "message": "mezclando desde pose actual", "trial": trial.name})
             _blend(robot, obs, frames[0], model, data, renderer, plan)
-            play_info = _play(robot, frames, model, data, renderer, plan)
+            play_info = _play(robot, frames, model, data, renderer, plan, cam=cam, H=H_mat, trial=trial)
             after_frame = see.latest_frame(cam)
             _save_outcome(trial, after_frame, play_info, phys)
             live.publish({"stage": "foto", "message": "ciclo listo", "s": 1.0})
@@ -329,14 +342,27 @@ def _blend(robot, obs: dict, first: dict[str, float], model, data, renderer, pla
             time.sleep(delay)
 
 
-def _play(robot, frames: list[dict[str, float]], model, data, renderer, plan: dict) -> dict:
+def _play(
+    robot,
+    frames: list[dict[str, float]],
+    model,
+    data,
+    renderer,
+    plan: dict,
+    cam=None,
+    H: np.ndarray | None = None,
+    trial: Path | None = None,
+) -> dict:
     """Send the recorded targets at the same rate as the sim with contact-aware grasp."""
     segments = plan.get("segments") or []
     names = [f"{name}.pos" for name in motion.JOINTS]
     held_grip: float | None = None
     contact_detected = False
     missed_air = False
+    prev_present_g: float | None = None
+    stall_count = 0
     actual_rows: list[list[float]] = []
+    hover_end = next((int(seg["end"]) for seg in segments if seg["name"] == "hover → cerca"), -1)
 
     for i, raw_action in enumerate(frames):
         started = time.perf_counter()
@@ -364,10 +390,19 @@ def _play(robot, frames: list[dict[str, float]], model, data, renderer, plan: di
         except Exception:
             actual_rows.append([float(action[n]) for n in names])
 
-        if seg_name == "casi → cerrar" and held_grip is None and obs is not None:
+        if seg_name == "abrir → cerrar" and held_grip is None and obs is not None:
             goal_g = float(action["gripper.pos"])
             present_g = float(obs["gripper.pos"])
-            if present_g > 4.0 and (present_g - goal_g) >= GRIP_CONTACT_LAG:
+            in_pinch_zone = present_g < GRIP_PINCH_ZONE
+            lagging = (present_g - goal_g) >= GRIP_CONTACT_LAG
+            stalled = prev_present_g is not None and abs(present_g - prev_present_g) < GRIP_STALL_STEP
+            if in_pinch_zone and lagging and stalled:
+                stall_count += 1
+            else:
+                stall_count = 0
+            prev_present_g = present_g
+
+            if stall_count >= 3:
                 held_grip = max(4.0, present_g - GRIP_RELIEF)
                 contact_detected = True
                 print(
@@ -393,6 +428,26 @@ def _play(robot, frames: list[dict[str, float]], model, data, renderer, plan: di
         }
         if time.perf_counter() - started < motion.DT * 0.55:
             event["sim_jpeg"] = motion.render_jpeg(renderer, data)
+
+        # Stage 2 pre-pick hover snapshot (2 cm above marker) + periodic live camera feed.
+        if cam is not None and (i == hover_end or i % 6 == 0):
+            try:
+                if i == hover_end:
+                    time.sleep(0.35)
+                live_bgr = cam.read()
+                if H is not None:
+                    pf = [float(data.geom("pad_fixed").xpos[0]), float(data.geom("pad_fixed").xpos[1])]
+                    pj = [float(data.geom("pad_jaw").xpos[0]), float(data.geom("pad_jaw").xpos[1])]
+                    live_bgr = table.draw_grasp_reticle(
+                        live_bgr, H, plan.get("pick_xy", pf), 0.0, pad_fixed_xy=pf, pad_jaw_xy=pj
+                    )
+                if i == hover_end and trial is not None:
+                    cv2.imwrite(str(trial / "hover.jpg"), live_bgr)
+                    print(f"[stage2] hover verificado -> {trial.name}/hover.jpg")
+                event["photo_jpeg"] = see.jpeg_b64(live_bgr)
+            except Exception:
+                pass
+
         live.publish(event)
         delay = motion.DT - (time.perf_counter() - started)
         if delay > 0:
