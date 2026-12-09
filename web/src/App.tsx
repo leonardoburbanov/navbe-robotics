@@ -75,7 +75,7 @@ export default function App() {
       return;
     }
     if (connected && !prevConnectedRef.current) {
-      botToast.success("LeRobot SO-101 conectado", "Socket en vivo activo en 127.0.0.1:8765");
+      botToast.success("Navbe Robotics en línea", "Socket en vivo activo en 127.0.0.1:8765");
     } else if (!connected && prevConnectedRef.current) {
       botToast.warning("Conexión perdida con la consola", "Reintentando conectar con so101.serve…");
     }
@@ -112,7 +112,7 @@ export default function App() {
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
             <span className="inline-block h-2 w-2 rounded-full bg-cyan" />
-            <span className="text-foreground">LeRobot SO-101</span>
+            <span className="text-foreground">Navbe Robotics</span>
             <span aria-hidden="true">/</span>
             <span className="text-soft">LVL {completedCount}/5</span>
           </div>
@@ -120,7 +120,7 @@ export default function App() {
             Navbe <span className="navbe-grad-text">Robots</span>
           </h1>
           <p className="text-sm text-muted-foreground">
-            De la caja a la mesa: calibra tu LeRobot SO-101, prueba su visión y activa el modo autónomo.
+            De la caja a la mesa: calibra el modelo activo, prueba su visión y activa el modo autónomo.
           </p>
         </div>
 
@@ -172,7 +172,7 @@ export default function App() {
           </SheetTrigger>
           <SheetContent side="left">
             <SheetHeader>
-              <SheetTitle>Navbe Robots · LeRobot SO-101</SheetTitle>
+              <SheetTitle>Navbe Robotics</SheetTitle>
             </SheetHeader>
             <ul className="flex flex-col gap-1 px-4">
               {VIEWS.map((item) => {

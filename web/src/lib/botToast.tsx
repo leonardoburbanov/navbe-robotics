@@ -39,7 +39,7 @@ function show(tone: Tone, title: string, description?: string) {
   );
 }
 
-/** Navbe Robots animated Bot alert notifications rendered via Sonner custom toasts. */
+/** Navbe Robotics animated Bot alert notifications rendered via Sonner custom toasts. */
 export const botToast = {
   success: (title: string, description?: string) => show("success", title, description),
   error: (title: string, description?: string) => show("error", title, description),

@@ -1,6 +1,6 @@
-# SO-101 Marker Watch Cycle
+# Navbe Robotics
 
-A local robotics bench for one concrete SO-101 (LeRobot) task: pick up the yellow highlighter and leave it fully inside the white sheet.
+A local bench for robot models. The first supported arm is the SO-101 (LeRobot). Its task is concrete: pick up the yellow highlighter and leave it fully inside the white sheet.
 
 The same task runs in two worlds:
 
@@ -92,7 +92,11 @@ flowchart LR
 
 ---
 
-## SO-101 and LeRobot References
+## Models
+
+SO-101 is the model wired up today (`so101/`, `Simulation/SO101/`). Later models land beside it; they do not replace this package.
+
+## References
 
 - SO-101 docs (Hugging Face LeRobot): [https://huggingface.co/docs/lerobot/so101](https://huggingface.co/docs/lerobot/so101)
 - LeRobot repository: [https://github.com/huggingface/lerobot](https://github.com/huggingface/lerobot)
@@ -187,7 +191,7 @@ Synthetic generation and policy training and evaluation run from the panel's Tra
 ## Repository Structure
 
 ```text
-robotics-le-robot-so-101/
+navbe-robotics/
 ├── so101/
 │   ├── calibrate.py   # homography, table plane, zero pose, touch-down
 │   ├── live.py        # FastAPI + WebSocket state bus

@@ -1,7 +1,7 @@
 [project]
-name = "robotics-le-robot-so-101"
+name = "navbe-robotics"
 version = "0.1.0"
-description = "SO-101 marker watch cycle with MuJoCo twin and live web viewer"
+description = "Navbe Robotics: local bench for robot models, starting with the SO-101"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
