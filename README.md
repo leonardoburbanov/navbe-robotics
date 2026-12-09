@@ -1,6 +1,11 @@
 # SO-101 Marker Watch Cycle
 
-Puesto local para entrenar y monitorear una tarea concreta del SO-101 (LeRobot): levantar el resaltador (marcatextos) amarillo y dejarlo dentro de la hoja blanca.
+A local robotics bench for one concrete SO-101 (LeRobot) task: pick up the yellow highlighter and leave it fully inside the white sheet.
+
+The same task runs in two worlds:
+
+- **Real:** overhead camera, homography, deterministic geometry, and the follower arm.
+- **Simulated:** a MuJoCo digital twin that plans the motion, generates synthetic episodes, and trains a behavior-cloning policy.
 
 ---
 
@@ -8,16 +13,30 @@ Puesto local para entrenar y monitorear una tarea concreta del SO-101 (LeRobot):
 
 | Component | Purpose |
 | --- | --- |
-| Python cycle (`so101/`) | Camera capture, homography mapping, geometric inside/outside check, robot motion playback |
-| MuJoCo twin (`Simulation/SO101/`) | Visual twin used to plan and render the movement |
-| Live viewer (`web/`) | React + Vite UI showing real photo, MuJoCo render, XY map, formulas and stages |
-| Local run artifacts (`data/`, ignored by git) | Calibration, grasp pose, and recorded trials |
+| Watch cycle (`so101/watch.py`, `see.py`, `table.py`, `motion.py`) | Camera capture, homography mapping, inside/outside geometric gate, IK planning in MuJoCo, and replay on the follower |
+| Calibration (`so101/calibrate.py`) | Camera-to-table homography, tilted table plane, per-joint zero-pose offsets, and Z touch-down |
+| Teleoperation (`so101/teach.py`) | Leader-to-follower teleop with live joints and camera, and grasp-pose teaching |
+| Synthetic data (`so101/synth.py`) | 4 parallel MuJoCo scenes with contact physics, randomized marker pose, lighting, and tint; successful episodes only |
+| Policy (`so101/policy.py`) | Behavior-cloning MLP in PyTorch (CUDA when available), evaluated closed-loop in MuJoCo |
+| Control panel API (`so101/serve.py`) | FastAPI jobs (one robot job at a time) plus the live WebSocket |
+| MuJoCo twin (`Simulation/SO101/`) | URDF and MJCF model of the arm, the table, the sheet, and the marker |
+| Web viewer (`web/`) | React + Vite panel: calibration, live monitor, vision, 3D URDF viewer, training, and settings |
+| Local artifacts (`data/`, gitignored) | Calibration, grasp pose, real trials, synthetic episodes, and the trained policy |
 
-## Task Scope (SO-101 training context)
+## Task Status
 
-- **Task in this repo:** pick the yellow highlighter and place it fully inside the white paper.
-- **What is already implemented:** calibration, geometric gate, LLM phrase selection, MuJoCo planning, and follower replay.
-- **What is not implemented yet:** full policy training loop (dataset curation, train/eval checkpoints, policy deployment on the arm).
+| Stage | Status |
+| --- | --- |
+| Camera-to-table calibration and table plane | Implemented |
+| Geometric inside/outside gate | Implemented |
+| LLM task selection between two approved phrases | Implemented |
+| MuJoCo IK planning and replay on the real arm | Implemented |
+| Leader-follower teleoperation | Implemented |
+| Synthetic episode generation in MuJoCo | Implemented |
+| Behavior-cloning policy: training and closed-loop evaluation in simulation | Implemented |
+| Policy deployment on the real arm | Not yet |
+| Measured sim-to-real gap (commanded vs. measured joints, tip error) | Not yet |
+| Servo system identification | Not yet |
 
 ---
 
@@ -25,28 +44,51 @@ Puesto local para entrenar y monitorear una tarea concreta del SO-101 (LeRobot):
 
 ```mermaid
 flowchart LR
-  observe[ObserveCameraIndex0] --> mapStep[MapHomographyInMuJoCo]
-  mapStep --> gate{MarkerInsideByGeometry}
-  gate -->|yes| idle[NoMotionKeepWatching]
-  gate -->|no| decide[DecideWithClaudeSonnet45]
-  decide --> action[ActInMuJoCoAndFollower]
-  action --> followerRobot[SO101FollowerCOM4]
-  action --> liveBus[LiveWs8765]
-  idle --> liveBus
-  liveBus --> webViewer[ViteReactViewer5173]
-  decide --> openrouter[OpenRouterChatCompletions]
+  subgraph real [Real cycle]
+    observe[Overhead camera] --> mapStep[Homography into MuJoCo]
+    mapStep --> gate{Marker inside by geometry}
+    gate -->|yes| idle[No motion, keep watching]
+    gate -->|no| decide[LLM picks an approved phrase]
+    decide --> plan[IK plan in MuJoCo]
+    plan --> follower[SO-101 follower]
+  end
+  subgraph sim [Simulation and learning]
+    synth[4 parallel MuJoCo scenes] --> episodes[Successful episodes in data/synth]
+    episodes --> bc[Behavior-cloning MLP]
+    bc --> evalSim[Closed-loop eval in MuJoCo]
+  end
+  leader[SO-101 leader] -->|teleop| follower
+  real --> live[FastAPI + WebSocket :8765]
+  sim --> live
+  live --> web[Vite panel :5173]
 ```
 
 ---
 
-## Observe -> Decide -> Act (LLM-assisted)
+## Real Cycle: Observe -> Decide -> Act
 
-- **Observe:** `so101.watch` captures the overhead photo (camera index `0`) and `so101.table` maps paper + highlighter into MuJoCo with homography.
-- **Decide:** if geometry already says the full highlighter is inside the sheet, the cycle skips the LLM call. If it is outside, `so101.see` calls OpenRouter (`/api/v1/chat/completions`) with `anthropic/claude-sonnet-4.5`, constrained to exactly two task phrases.
-- **Act:** only when the selected phrase is “put it inside”, `so101.motion` resolves and replays the trajectory on MuJoCo and the follower arm.
-- **Guardrail:** geometry remains the safety gate. The LLM chooses between approved task strings; it does not generate joint control.
+- **Observe:** the overhead camera (index `0`) takes a photo. `so101.table` maps the sheet and the highlighter into MuJoCo with the homography and the fitted table plane.
+- **Decide:** when geometry says the whole highlighter is inside the sheet, the cycle skips the LLM. Otherwise `so101.see` sends the photo and the mapped poses to `anthropic/claude-sonnet-4.5` through OpenRouter, constrained to exactly two approved task phrases.
+- **Act:** `so101.motion` solves IK (damped least squares, locked wrist), builds cosine joint tracks, and replays them on MuJoCo and on the follower.
+- **Guardrail:** geometry is the safety gate. The LLM selects between approved strings and never produces joint commands.
 
-The LLM is only a high-level selector in this task. Joint-level behavior remains in deterministic geometry + MuJoCo motion planning.
+## Simulation and Learning
+
+- **Synthetic data:** `so101.synth` runs 4 independent MuJoCo scenes that step real contact physics (`mj_step`). Each episode samples a reachable marker pose outside the sheet and randomizes lighting and marker tint. An episode is saved only when `table.covered()` confirms the marker ended fully inside the sheet.
+- **Policy:** `so101.policy` trains an MLP (11 -> 128 -> 128 -> 6) with MSE on normalized data. Input: the 6 joint positions, the marker pose (x, y, sin yaw, cos yaw), and normalized episode time. Output: the 6 joint targets.
+- **Evaluation:** the trained policy runs closed-loop in MuJoCo without the IK planner, and success is checked with the same `table.covered()` gate.
+- **Train tab:** the panel shows the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout.
+
+## Limitations
+
+- The policy is trained and evaluated only in simulation.
+- The policy gets the marker pose from the simulator (privileged state). On the real arm it would come from the homography, with its calibration error.
+- Randomization is visual (lighting, tint). The current policy uses state, not pixels, so dynamics randomization (mass, friction, servo gains) and pose noise would matter more for it.
+- Normalized time is a policy input, so the policy behaves more like a conditioned trajectory than a reactive controller.
+- In simulation, the gripper's lower limit is extended during `mj_step` so the jaw can pinch the 19 mm barrel. This is a known modeling gap.
+- Servo gains, mass, and friction are not identified against the real arm yet.
+- The homography assumes a flat plane, so objects with height carry parallax error.
+- Windows only, with fixed serial ports (`COM4` follower, `COM3` leader).
 
 ---
 
@@ -56,9 +98,6 @@ The LLM is only a high-level selector in this task. Joint-level behavior remains
 - LeRobot repository: [https://github.com/huggingface/lerobot](https://github.com/huggingface/lerobot)
 - SO-ARM hardware repository: [https://github.com/TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100)
 - LeRobot workflow (record/train): [https://huggingface.co/docs/lerobot/il_robots](https://huggingface.co/docs/lerobot/il_robots)
-- Train-a-policy section: [https://huggingface.co/docs/lerobot/il_robots#train-a-policy](https://huggingface.co/docs/lerobot/il_robots#train-a-policy)
-
-Training note: this repository currently stores local run traces in `data/trials/` and uses `anthropic/claude-sonnet-4.5` (OpenRouter) for task phrase selection; it does not yet train a policy from those traces.
 
 ---
 
@@ -66,15 +105,17 @@ Training note: this repository currently stores local run traces in `data/trials
 
 | Requirement | Notes |
 | --- | --- |
-| Windows | Project is configured and tested on Windows |
+| Windows | Configured and tested on Windows |
 | Python 3.13 | Defined in `.python-version` |
 | [uv](https://docs.astral.sh/uv/) | Python package and environment manager |
-| Node.js + [pnpm](https://pnpm.io/) | Frontend viewer |
-| Follower arm on `COM4` | Required for `so101.watch`, `so101.park`, `so101.calibrate` |
-| Leader arm on `COM3` | Required only for `so101.teach` |
-| Overhead camera at index `0` | Index `1` was OBS virtual camera in this setup |
-| OpenRouter API key | Required for real cycle task decision |
-| LLM model | `anthropic/claude-sonnet-4.5` via OpenRouter |
+| Node.js + [pnpm](https://pnpm.io/) | Web panel |
+| NVIDIA GPU (optional) | PyTorch is pinned to the CUDA 13.4 build; training falls back to CPU |
+| Follower arm on `COM4` | Required for the watch cycle, calibration, teleop, and park |
+| Leader arm on `COM3` | Required for teleop and grasp teaching |
+| Overhead camera at index `0` | Index `1` was the OBS virtual camera in this setup |
+| OpenRouter API key | Required for the real cycle's task decision; can be set from the panel |
+
+Synthetic data, policy training, and policy evaluation need no hardware.
 
 ---
 
@@ -82,75 +123,44 @@ Training note: this repository currently stores local run traces in `data/trials
 
 ### 1) Install dependencies
 
-From repository root:
-
 ```bash
 uv sync
-```
-
-Install frontend dependencies:
-
-```bash
 cd web
 pnpm install
 cd ..
 ```
 
-### 2) Configure environment
+### 2) Configure the environment
 
-Create `.env` from `.env.example` in repository root:
+Create `.env` from `.env.example`, or set the key later in the panel's Settings view:
 
 ```text
 OPENROUTER_API_KEY=your_key_here
 ```
 
-### 3) One-time robot setup
+### 3) Start the panel
 
-Run calibration and teach grasp once (or when hardware/camera setup changes):
-
-```bash
-uv run python -m so101.calibrate
-uv run python -m so101.teach
-```
-
-What these commands generate:
-
-- `data/table_calib.npz`: camera-to-table homography and table height.
-- `data/grasp_pose.json`: operator-provided grasp seed pose.
-
-### 4) Run the live cycle
-
-Terminal A (backend cycle + websocket):
+Terminal A (control panel API + WebSocket):
 
 ```bash
-uv run python -m so101.watch
+uv run python -m so101.serve
 ```
 
-Terminal B (viewer):
+Terminal B (web panel):
 
 ```bash
 cd web
 pnpm dev
 ```
 
-Open:
+Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/). From there you can calibrate, teleoperate, teach the grasp, check vision, monitor the cycle, generate synthetic data, and train and evaluate the policy.
 
-- Viewer: [http://127.0.0.1:5173/](http://127.0.0.1:5173/)
-- Live state API: [http://127.0.0.1:8765/state](http://127.0.0.1:8765/state)
-- WebSocket feed: `ws://127.0.0.1:8765/ws`
+### 4) Demo mode (no camera, no servos)
 
-### 5) Demo mode (no camera, no servos)
-
-Replay the newest trial:
+Replay the newest real trial:
 
 ```bash
 uv run python -m so101.watch --demo
-```
-
-### 6) Park robot safely
-
-```bash
-uv run python -m so101.park
 ```
 
 ---
@@ -159,11 +169,18 @@ uv run python -m so101.park
 
 | Command | Purpose |
 | --- | --- |
-| `uv run python -m so101.calibrate` | Capture 4 physical corners + 4 pixel clicks and save homography |
-| `uv run python -m so101.teach` | Save grasp seed pose using leader arm |
-| `uv run python -m so101.watch` | Run full live cycle (camera + VLM + motion + websocket) |
-| `uv run python -m so101.watch --demo` | Replay latest saved trajectory without hardware |
-| `uv run python -m so101.park` | Move follower to rest pose and release torque |
+| `uv run python -m so101.serve` | Control panel API and live WebSocket on port `8765` |
+| `uv run python -m so101.calibrate` | Touch the 4 sheet corners with the tip, then click them, and save the homography |
+| `uv run python -m so101.calibrate --clicks` | Redo only the clicks with the saved tips |
+| `uv run python -m so101.calibrate --hover` | Torque-on calibration with 4 table probes |
+| `uv run python -m so101.calibrate --touch-z` | Lower the pad in 2 mm steps until it touches the sheet at 4 corners |
+| `uv run python -m so101.calibrate --zero-pose` | Record per-joint offsets between the CAD zero pose and LeRobot degrees |
+| `uv run python -m so101.teach` | Leader-follower teleop; save the grasp pose on stop |
+| `uv run python -m so101.watch` | Full live cycle (camera + LLM + motion + WebSocket) |
+| `uv run python -m so101.watch --demo` | Replay the latest saved trajectory without hardware |
+| `uv run python -m so101.park` | Move the follower to the rest pose and release torque |
+
+Synthetic generation and policy training and evaluation run from the panel's Train view (`/jobs/train`, `/jobs/policy/train`, `/jobs/policy/eval`).
 
 ---
 
@@ -171,50 +188,25 @@ uv run python -m so101.park
 
 ```text
 robotics-le-robot-so-101/
-├── .env.example
-├── .python-version
-├── pyproject.toml
-├── uv.lock
-├── LICENSE
-├── README.md
-├── .github/
-│   └── CODEOWNERS
 ├── so101/
-│   ├── calibrate.py
-│   ├── live.py
-│   ├── motion.py
-│   ├── park.py
+│   ├── calibrate.py   # homography, table plane, zero pose, touch-down
+│   ├── live.py        # FastAPI + WebSocket state bus
+│   ├── motion.py      # MuJoCo load, IK, joint tracks, render
+│   ├── operator.py    # calibration input from the console or the panel
+│   ├── park.py        # rest pose and torque release
 │   ├── paths.py
-│   ├── see.py
-│   ├── table.py
-│   ├── teach.py
-│   └── watch.py
-├── Simulation/
-│   └── SO101/
-│       ├── scene.xml
-│       ├── so101_new_calib.xml
-│       ├── so101_new_calib.urdf
-│       ├── joints_properties.xml
-│       └── assets/
-├── web/
-│   ├── index.html
-│   ├── package.json
-│   ├── pnpm-lock.yaml
-│   ├── vite.config.ts
-│   ├── public/
-│   │   └── favicon.svg
-│   └── src/
-│       ├── App.tsx
-│       ├── App.css
-│       ├── index.css
-│       ├── main.tsx
-│       ├── types.ts
-│       ├── useLive.ts
-│       └── react-katex.d.ts
-└── data/                      # Local runtime artifacts (gitignored)
-    ├── table_calib.npz
-    ├── grasp_pose.json
-    └── trials/
+│   ├── policy.py      # behavior-cloning MLP: train and closed-loop eval
+│   ├── see.py         # camera and LLM task selection
+│   ├── serve.py       # control panel jobs
+│   ├── synth.py       # parallel synthetic episodes
+│   ├── table.py       # table map, marker detection, inside/outside gate
+│   ├── teach.py       # leader-follower teleop and grasp teaching
+│   └── watch.py       # live cycle and demo replay
+├── Simulation/SO101/  # scene.xml, MJCF, URDF, meshes
+├── web/src/
+│   ├── views/         # Calibrate, Journey, Monitor, Vision, Train, Settings
+│   └── components/    # So101Viewer (Three.js + URDF), Map, Joints, StageMath, ...
+└── data/              # gitignored: calibration, grasp pose, trials, synth, policy
 ```
 
 ---
