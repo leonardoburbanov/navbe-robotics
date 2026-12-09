@@ -9,7 +9,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiCall } from "@/lib/api";
 import { botToast } from "@/lib/botToast";
-import type { SetupStatus, View } from "@/types";
+import type { ArenaMode, SetupStatus, View } from "@/types";
 import { Calibrate } from "@/views/Calibrate";
 import { Journey } from "@/views/Journey";
 import { Monitor } from "@/views/Monitor";
@@ -38,6 +38,7 @@ function readView(): View {
 export default function App() {
   const { state, connected } = useLive();
   const [view, setView] = useState<View>(readView);
+  const [arenaMode, setArenaMode] = useState<ArenaMode>("ik");
   const [menuOpen, setMenuOpen] = useState(false);
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [theme, setTheme] = useState<Theme>(() =>
@@ -208,8 +209,28 @@ export default function App() {
         )}
         {view === "calibrate" && <Calibrate state={state} connected={connected} status={status} />}
         {view === "vision" && <Vision state={state} connected={connected} />}
-        {view === "monitor" && <Monitor state={state} connected={connected} status={status} onNavigate={go} />}
-        {view === "train" && <Train state={state} connected={connected} />}
+        {view === "monitor" && (
+          <Monitor
+            state={state}
+            connected={connected}
+            status={status}
+            mode={arenaMode}
+            onModeChange={setArenaMode}
+            onNavigate={go}
+          />
+        )}
+        {view === "train" && (
+          <Train
+            state={state}
+            connected={connected}
+            status={status}
+            onNavigate={go}
+            onPromoteToArena={() => {
+              setArenaMode("policy");
+              go("monitor");
+            }}
+          />
+        )}
         {view === "settings" && <Settings onSaved={refreshStatus} />}
       </main>
 

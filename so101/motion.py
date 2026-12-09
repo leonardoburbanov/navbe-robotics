@@ -406,22 +406,35 @@ def verify_in_physics(
             break
 
     offsets = arm_offsets()
-    grip_low, grip_high = model.jnt_range[model.joint("gripper").id]
+    grip_j = model.joint("gripper").id
+    grip_a = model.actuator("gripper").id
+    orig_low = float(model.jnt_range[grip_j, 0])
+    orig_ctrl_low = float(model.actuator_ctrlrange[grip_a, 0])
+    grip_high = float(model.jnt_range[grip_j, 1])
     act_ids = [model.actuator(name).id for name in JOINTS]
     substeps = max(1, int(round(DT / float(model.opt.timestep))))
 
+    # ponytail: match synth.py sim-only lower bound so the jaw can pinch the 19 mm barrel during mj_step.
+    sim_low = -0.25
+    model.jnt_range[grip_j, 0] = sim_low
+    model.actuator_ctrlrange[grip_a, 0] = sim_low
     max_z = start_z
-    for action in frames[:end_i]:
-        for name, act_id in zip(JOINTS[:-1], act_ids[:-1]):
-            sim.ctrl[act_id] = np.deg2rad(float(action[f"{name}.pos"]) + offsets[name])
-        sim.ctrl[act_ids[-1]] = grip_low + float(action["gripper.pos"]) / 100.0 * (
-            grip_high - grip_low
-        )
-        for _ in range(substeps):
-            mujoco.mj_step(model, sim)
-        z = float(sim.geom("marker").xpos[2])
-        if z > max_z:
-            max_z = z
+    try:
+        for action in frames[:end_i]:
+            for name, act_id in zip(JOINTS[:-1], act_ids[:-1]):
+                sim.ctrl[act_id] = np.deg2rad(float(action[f"{name}.pos"]) + offsets[name])
+            grip_cmd = float(action["gripper.pos"])
+            if grip_cmd <= GRIP_HOLD + 1.0:
+                grip_cmd = 0.0
+            sim.ctrl[act_ids[-1]] = sim_low + grip_cmd / 100.0 * (grip_high - sim_low)
+            for _ in range(substeps):
+                mujoco.mj_step(model, sim)
+            z = float(sim.geom("marker").xpos[2])
+            if z > max_z:
+                max_z = z
+    finally:
+        model.jnt_range[grip_j, 0] = orig_low
+        model.actuator_ctrlrange[grip_a, 0] = orig_ctrl_low
 
     lift_m = max_z - start_z
     pos = sim.geom("marker").xpos
@@ -430,6 +443,32 @@ def verify_in_physics(
         "lift_m": round(lift_m, 4),
         "final_xy": [float(pos[0]), float(pos[1])],
     }
+
+
+def sim_alignment() -> dict:
+    """Check whether saved zero-pose offsets and table calibration align with MuJoCo."""
+    issues: list[str] = []
+    offsets = arm_offsets()
+    bad_offsets = {k: round(v, 1) for k, v in offsets.items() if abs(v) > 45.0}
+    if bad_offsets:
+        issues.append(f"offsets fuera de rango (>45°): {bad_offsets} — recalibra zero-pose en pose CAD")
+
+    if not paths.CALIB.is_file():
+        issues.append("falta table_calib.npz — ejecuta hover en Taller")
+    else:
+        try:
+            calib = np.load(paths.CALIB)
+            tips = np.asarray(calib["tips"], dtype=np.float64).reshape(-1, 3)
+            z_min, z_max = float(tips[:, 2].min()), float(tips[:, 2].max())
+            if z_min < -0.03 or z_max > 0.06:
+                issues.append(f"altura Z de mesa sospechosa ({z_min:.3f}..{z_max:.3f} m) — repite hover y touch-z")
+            model, _ = load()
+            if _calib_cam_pose(model, model.camera("overhead").id) is None:
+                issues.append("solvePnP no converge con table_calib.npz — repite hover")
+        except Exception as exc:
+            issues.append(f"table_calib.npz ilegible: {exc}")
+
+    return {"ok": len(issues) == 0, "issues": issues}
 
 
 def marker_xy(model: mujoco.MjModel, data: mujoco.MjData) -> list[float]:

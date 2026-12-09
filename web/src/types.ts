@@ -21,6 +21,12 @@ export type VisionResult = {
   map: string | null;
 };
 
+/** MuJoCo-to-hardware alignment check returned by GET /status. */
+export type SimAlignment = {
+  ok: boolean;
+  issues: string[];
+};
+
 /** Disk-backed setup progress reported by GET /status. */
 export type SetupStatus = {
   openrouter: boolean;
@@ -28,10 +34,18 @@ export type SetupStatus = {
   calib: boolean;
   tips: boolean;
   grasp: boolean;
+  policy?: boolean;
+  sim_aligned?: SimAlignment;
   model: string;
   leader_port: string;
   follower_port: string;
 };
+
+/** Data source for BC policy training. */
+export type PolicySource = "synth" | "real" | "hybrid";
+
+/** Execution mode in Arena. */
+export type ArenaMode = "ik" | "policy";
 
 /** One parallel MuJoCo simulation card in the Train tab. */
 export type TrainEnv = {
@@ -55,19 +69,26 @@ export type TrainState = {
 
 /** Saved policy training metadata returned by GET /synth/summary. */
 export type PolicyMeta = {
+  source?: PolicySource;
   episodes_used: number;
+  synth_episodes?: number;
+  real_episodes?: number;
   frames_used: number;
   epochs: number;
   final_loss: number;
+  final_val_loss?: number;
   loss_history: number[];
+  val_loss_history?: number[];
   device: string;
   trained_at: string;
 };
 
-/** Disk-backed synthetic dataset summary from GET /synth/summary. */
+/** Disk-backed synthetic + real dataset summary from GET /synth/summary. */
 export type SynthSummary = {
   episodes: number;
   frames: number;
+  real_episodes?: number;
+  real_frames?: number;
   poses: { x: number; y: number; yaw_deg: number }[];
   policy: PolicyMeta | null;
 };
@@ -75,13 +96,26 @@ export type SynthSummary = {
 /** Live PyTorch BC training progress published under policy_train. */
 export type PolicyTrainState = {
   status: "running" | "done";
+  source?: PolicySource;
   epoch: number;
   epochs: number;
   loss: number | null;
+  val_loss?: number | null;
   loss_history: number[];
+  val_loss_history?: number[];
   device: string;
   episodes_used: number;
+  synth_episodes?: number;
+  real_episodes?: number;
   frames_used: number;
+};
+
+/** Summary of the most recent Arena trial for retraining feedback. */
+export type LastTrial = {
+  id: string;
+  mode: ArenaMode;
+  covered: boolean;
+  approved: boolean;
 };
 
 /** Live closed-loop neural policy evaluation published under policy_eval. */
@@ -131,6 +165,8 @@ export type LiveState = {
   segment?: string;
   demo?: boolean;
   trial?: string;
+  mode?: ArenaMode;
+  last_trial?: LastTrial;
   job?: JobState;
   calib?: CalibPrompt | null;
   vision?: VisionResult;

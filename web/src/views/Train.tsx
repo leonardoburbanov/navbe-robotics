@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Brain, Play, Sparkles, Square } from "lucide-react";
+import { AlertTriangle, Brain, CheckCircle2, Gamepad2, Play, Radio, Sparkles, Square } from "lucide-react";
 
 import { Frame } from "@/components/Frame";
 import { Step } from "@/components/Step";
@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiCall } from "@/lib/api";
 import { useAction } from "@/lib/useAction";
-import type { LiveState, SynthSummary, TrainEnv } from "@/types";
+import type { LiveState, PolicySource, SetupStatus, SynthSummary, TrainEnv, View } from "@/types";
 
 const EMPTY_ENVS: TrainEnv[] = [1, 2, 3, 4].map((id) => ({
   id,
@@ -23,9 +23,14 @@ const STATUS_STYLE: Record<TrainEnv["status"], string> = {
   fallo: "border-rose-500/40 bg-rose-500/15 text-rose-400",
 };
 
+const SOURCE_OPTIONS: { id: PolicySource; label: string }[] = [
+  { id: "synth", label: "Solo Sim" },
+  { id: "hybrid", label: "Híbrido (Sim + Real)" },
+  { id: "real", label: "Solo Real" },
+];
+
 /** Compact XY coverage SVG showing the white paper and all saved synthetic marker poses. */
 function CoverageMap({ poses }: { poses: { x: number; y: number }[] }) {
-  // Table bounds in robot meters: x in [0.05, 0.42], y in [-0.24, 0.24].
   const toSvg = (x: number, y: number) => ({
     sx: 12 + ((x - 0.05) / 0.37) * 276,
     sy: 70 - (y / 0.24) * 58,
@@ -59,8 +64,8 @@ function CoverageMap({ poses }: { poses: { x: number; y: number }[] }) {
   );
 }
 
-/** Compact live MSE loss curve SVG for the PyTorch Behavior Cloning policy. */
-function LossCurve({ history }: { history: number[] }) {
+/** Compact live train + validation MSE loss curve SVG for the PyTorch Behavior Cloning policy. */
+function LossCurve({ history, valHistory }: { history: number[]; valHistory: number[] }) {
   if (history.length < 2) {
     return (
       <div className="flex h-24 items-center justify-center rounded border border-border bg-secondary/30 font-mono text-[11px] text-muted-foreground">
@@ -68,38 +73,68 @@ function LossCurve({ history }: { history: number[] }) {
       </div>
     );
   }
-  const maxL = Math.max(...history, 1e-4);
-  const minL = Math.min(...history);
+  const all = valHistory.length >= 2 ? [...history, ...valHistory] : history;
+  const maxL = Math.max(...all, 1e-4);
+  const minL = Math.min(...all);
   const span = Math.max(maxL - minL, 1e-5);
-  const pts = history
-    .map((v, i) => {
-      const x = 10 + (i / (history.length - 1)) * 280;
-      const y = 76 - ((v - minL) / span) * 62;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
+  const toPts = (arr: number[]) =>
+    arr
+      .map((v, i) => {
+        const x = 10 + (i / Math.max(1, arr.length - 1)) * 280;
+        const y = 76 - ((v - minL) / span) * 60;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
 
   return (
-    <svg viewBox="0 0 300 90" className="w-full rounded border border-border bg-secondary/30" aria-label="curva de loss">
-      <polyline points={pts} fill="none" stroke="var(--cyan, #22d3ee)" strokeWidth="2" />
+    <svg viewBox="0 0 300 94" className="w-full rounded border border-border bg-secondary/30" aria-label="curva de loss">
+      <polyline points={toPts(history)} fill="none" stroke="var(--cyan, #22d3ee)" strokeWidth="2" />
+      {valHistory.length >= 2 && (
+        <polyline
+          points={toPts(valHistory)}
+          fill="none"
+          stroke="var(--gold, #f59e0b)"
+          strokeWidth="1.75"
+          strokeDasharray="4 2"
+        />
+      )}
       <text x="10" y="12" className="fill-muted-foreground font-mono text-[8px]">
-        MSE max {maxL.toFixed(4)}
+        train {history[history.length - 1].toFixed(4)}
       </text>
-      <text x="200" y="86" className="fill-muted-foreground font-mono text-[8px]">
-        final {history[history.length - 1].toFixed(4)}
+      {valHistory.length >= 2 && (
+        <text x="115" y="12" className="fill-amber-400 font-mono text-[8px]">
+          val {valHistory[valHistory.length - 1].toFixed(4)}
+        </text>
+      )}
+      <text x="235" y="12" className="fill-muted-foreground font-mono text-[8px]">
+        max {maxL.toFixed(3)}
       </text>
     </svg>
   );
 }
 
-/** Parallel MuJoCo synthetic data generator (2x2), disk dataset summary, PyTorch BC training and live eval. */
-export function Train({ state, connected }: { state: LiveState; connected: boolean }) {
+/** Parallel MuJoCo synthetic data generator (2x2), real demos, PyTorch BC training and Arena handoff. */
+export function Train({
+  state,
+  connected,
+  status,
+  onNavigate,
+  onPromoteToArena,
+}: {
+  state: LiveState;
+  connected: boolean;
+  status: SetupStatus | null;
+  onNavigate: (view: View) => void;
+  onPromoteToArena: () => void;
+}) {
   const { run, pending } = useAction();
   const [summary, setSummary] = useState<SynthSummary | null>(null);
+  const [source, setSource] = useState<PolicySource>("synth");
 
   const running = state.job?.status === "running";
   const jobName = state.job?.name;
   const trainOn = running && jobName === "train";
+  const demoOn = running && jobName === "demo";
   const policyTrainOn = running && jobName === "policy-train";
   const policyEvalOn = running && jobName === "policy-eval";
 
@@ -114,7 +149,7 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
 
   useEffect(() => {
     if (connected) refreshSummary();
-  }, [connected, liveSuccesses, policyTrainStatus, refreshSummary]);
+  }, [connected, liveSuccesses, policyTrainStatus, jobName, refreshSummary]);
 
   const envs = state.train?.envs?.length ? state.train.envs : EMPTY_ENVS;
   const result = state.train?.result ?? {
@@ -128,22 +163,60 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
 
   const diskEpisodes = summary?.episodes ?? 0;
   const diskFrames = summary?.frames ?? 0;
+  const realEpisodes = summary?.real_episodes ?? 0;
+  const realFrames = summary?.real_frames ?? 0;
   const poses = summary?.poses ?? [];
+
+  const availableForSource =
+    source === "synth" ? diskEpisodes : source === "real" ? realEpisodes : diskEpisodes + realEpisodes;
 
   const lossHistory = state.policy_train?.loss_history?.length
     ? state.policy_train.loss_history
     : (summary?.policy?.loss_history ?? []);
+  const valLossHistory = state.policy_train?.val_loss_history?.length
+    ? state.policy_train.val_loss_history
+    : (summary?.policy?.val_loss_history ?? []);
   const device = state.policy_train?.device ?? summary?.policy?.device ?? "";
   const epochNow = state.policy_train?.epoch ?? summary?.policy?.epochs ?? 0;
   const epochTotal = state.policy_train?.epochs ?? summary?.policy?.epochs ?? 120;
   const hasPolicy = Boolean(summary?.policy || state.policy_train?.status === "done");
   const evalState = state.policy_eval;
+  const simAligned = status?.sim_aligned;
 
   return (
     <div className="grid gap-4">
+      {simAligned && !simAligned.ok && (
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-gold/40 bg-gold/10 px-4 py-3 text-sm">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertTriangle className="h-4 w-4 text-gold" />
+              <span>Alinea MuJoCo con el brazo real antes de entrenar</span>
+            </div>
+            <ul className="list-disc pl-5 font-mono text-xs text-muted-foreground">
+              {simAligned.issues.map((issue, idx) => (
+                <li key={idx}>{issue}</li>
+              ))}
+            </ul>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => onNavigate("calibrate")}>
+            Ir a Taller
+          </Button>
+        </div>
+      )}
+
+      {simAligned?.ok && (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 font-mono text-xs text-emerald-400">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4" />
+            MuJoCo alineado con zero-pose y calibración de mesa
+          </span>
+          <span>1. Sim · 2. Entrenar · 3. Arena · 4. Reentrenar</span>
+        </div>
+      )}
+
       <Step
-        number="ENTRENAR · DATOS SINTÉTICOS + POLÍTICA"
-        title="Generación 4× MuJoCo y aprendizaje"
+        number="ENTRENAR · SIM A ARENA"
+        title="Generación 4× MuJoCo, demos reales y aprendizaje"
         action={
           <div className="flex flex-wrap gap-2">
             <Button
@@ -207,25 +280,60 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
           </div>
 
           <div className="flex flex-col gap-3">
-            {/* Block 1: Synthetic Dataset on Disk */}
+            {/* Block 1: Synthetic + Real Dataset on Disk */}
             <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-mono text-xs font-semibold uppercase tracking-wide text-soft">
-                  1 · Dataset sintético en disco
+                  1 · Dataset en disco (Sim + Real)
                 </h3>
-                <span className="font-mono text-[11px] text-muted-foreground">data/synth/</span>
+                <div className="flex gap-1.5">
+                  {!demoOn ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!connected || running || pending}
+                      onClick={() =>
+                        void run(() => apiCall("POST", "/jobs/demo/start"), {
+                          success: "Grabando demo real con líder",
+                          description: "Mueve el líder para llevar el resaltador a la hoja y pulsa Detener demo.",
+                        })
+                      }
+                    >
+                      <Radio className="mr-1.5 h-3.5 w-3.5" />
+                      Grabar demo líder
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={pending}
+                      onClick={() =>
+                        void run(() => apiCall("POST", "/jobs/demo/stop"), {
+                          success: "Demo real guardada",
+                        })
+                      }
+                    >
+                      <Square className="mr-1.5 h-3.5 w-3.5" />
+                      Detener demo
+                    </Button>
+                  )}
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <div className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5">
-                  <div className="font-mono text-[10px] uppercase text-emerald-400">Episodios</div>
+                  <div className="font-mono text-[10px] uppercase text-emerald-400">Sim eps</div>
                   <div className="font-mono text-lg font-bold text-emerald-400">{diskEpisodes}</div>
+                </div>
+                <div className="rounded border border-cyan/30 bg-cyan/10 px-2.5 py-1.5">
+                  <div className="font-mono text-[10px] uppercase text-cyan">Reales eps</div>
+                  <div className="font-mono text-lg font-bold text-cyan">{realEpisodes}</div>
                 </div>
                 <div className="rounded border border-border bg-secondary/50 px-2.5 py-1.5">
                   <div className="font-mono text-[10px] uppercase text-muted-foreground">Frames</div>
-                  <div className="font-mono text-lg font-bold">{diskFrames.toLocaleString()}</div>
+                  <div className="font-mono text-lg font-bold">{(diskFrames + realFrames).toLocaleString()}</div>
                 </div>
                 <div className="rounded border border-border bg-secondary/50 px-2.5 py-1.5">
-                  <div className="font-mono text-[10px] uppercase text-muted-foreground">Tasa sesión</div>
+                  <div className="font-mono text-[10px] uppercase text-muted-foreground">Tasa sim</div>
                   <div className="font-mono text-lg font-bold">{rate}%</div>
                 </div>
               </div>
@@ -249,11 +357,11 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
                   <Button
                     size="sm"
                     className="btn-navbe border-0 font-semibold"
-                    disabled={!connected || running || pending || diskEpisodes < 3}
+                    disabled={!connected || running || pending || availableForSource < 3}
                     onClick={() =>
-                      void run(() => apiCall("POST", "/jobs/policy/train"), {
+                      void run(() => apiCall("POST", "/jobs/policy/train", { source }), {
                         success: "Entrenamiento PyTorch iniciado",
-                        description: `Entrenando MLP sobre ${diskEpisodes} episodios sintéticos.`,
+                        description: `Entrenando MLP (${source}) sobre ${availableForSource} episodios.`,
                       })
                     }
                   >
@@ -272,23 +380,37 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
                   )}
                 </div>
               </div>
+              <div className="flex flex-wrap gap-1.5">
+                {SOURCE_OPTIONS.map((opt) => (
+                  <Button
+                    key={opt.id}
+                    size="sm"
+                    variant={source === opt.id ? "default" : "outline"}
+                    className="h-7 px-2.5 font-mono text-[11px]"
+                    disabled={policyTrainOn}
+                    onClick={() => setSource(opt.id)}
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
               <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
                 <span>
-                  {diskEpisodes < 3
-                    ? `Genera al menos 3 episodios para entrenar (llevas ${diskEpisodes}).`
-                    : `Época ${epochNow}/${epochTotal}`}
+                  {availableForSource < 3
+                    ? `Se necesitan al menos 3 episodios para '${source}' (hay ${availableForSource}).`
+                    : `Época ${epochNow}/${epochTotal} · split 80/20`}
                 </span>
                 {summary?.policy?.trained_at && <span>Guardada: {summary.policy.trained_at}</span>}
               </div>
-              <LossCurve history={lossHistory} />
+              <LossCurve history={lossHistory} valHistory={valLossHistory} />
             </div>
 
-            {/* Block 3: Live Closed-Loop Policy Evaluation */}
+            {/* Block 3: Live Closed-Loop Policy Evaluation + Arena Handoff */}
             <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h3 className="font-mono text-xs font-semibold uppercase tracking-wide text-soft">
-                    3 · Lo que aprendió (sin IK)
+                    3 · Validar en sim y pasar a Arena
                   </h3>
                   {evalState && (
                     <Badge
@@ -309,7 +431,7 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
                     </Badge>
                   )}
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
                     variant="secondary"
@@ -322,7 +444,7 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
                     }
                   >
                     <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                    Probar política
+                    Probar en sim
                   </Button>
                   {policyEvalOn && (
                     <Button
@@ -334,6 +456,10 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
                       <Square className="h-3.5 w-3.5" />
                     </Button>
                   )}
+                  <Button size="sm" variant="outline" disabled={!hasPolicy} onClick={onPromoteToArena}>
+                    <Gamepad2 className="mr-1.5 h-3.5 w-3.5" />
+                    Probar en Arena
+                  </Button>
                 </div>
               </div>
               <Frame
@@ -341,7 +467,7 @@ export function Train({ state, connected }: { state: LiveState; connected: boole
                 alt="Evaluación en vivo de la política entrenada"
                 fallback={
                   <div className="flex h-full items-center justify-center px-4 text-center font-mono text-xs text-muted-foreground">
-                    Entrena la política y pulsa «Probar política» para ver a la red neuronal controlar el brazo en vivo.
+                    Entrena la política, valídala en MuJoCo y pulsa «Probar en Arena» para ejecutarla en el brazo real.
                   </div>
                 }
               />

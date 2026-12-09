@@ -41,6 +41,24 @@ class KeyBody(BaseModel):
     key: str
 
 
+class MonitorBody(BaseModel):
+    """Arena execution mode: classic IK planner or trained BC policy."""
+
+    mode: str = "ik"
+
+
+class PolicyTrainBody(BaseModel):
+    """Dataset source for BC policy training."""
+
+    source: str = "synth"
+
+
+class TrialLabelBody(BaseModel):
+    """User approval flag to include or exclude a real Arena trial in retraining."""
+
+    approved: bool
+
+
 def _start(name: str, target: Callable[[threading.Event], object]) -> dict[str, Any]:
     """Run one robot job in a thread. A second request gets 409 until the first ends."""
     global _stop
@@ -190,9 +208,20 @@ def _routes(app: FastAPI) -> None:
     def synth_summary() -> dict[str, Any]:
         return synth.dataset_summary()
 
+    @app.post("/jobs/demo/start")
+    def demo_start() -> dict[str, Any]:
+        return _start("demo", teach.record_demo)
+
+    @app.post("/jobs/demo/stop")
+    def demo_stop() -> dict[str, bool]:
+        return _finish("demo")
+
     @app.post("/jobs/policy/train")
-    def policy_train_start() -> dict[str, Any]:
-        return _start("policy-train", policy.train)
+    def policy_train_start(body: PolicyTrainBody | None = None) -> dict[str, Any]:
+        source = (body.source if body else "synth").strip()
+        if source not in ("synth", "real", "hybrid"):
+            raise HTTPException(status_code=400, detail=f"fuente desconocida: {source}")
+        return _start("policy-train", lambda stop: policy.train(stop, source=source))
 
     @app.post("/jobs/policy/train/stop")
     def policy_train_stop() -> dict[str, bool]:
@@ -207,12 +236,31 @@ def _routes(app: FastAPI) -> None:
         return _finish("policy-eval")
 
     @app.post("/monitor/start")
-    def monitor_start() -> dict[str, Any]:
-        return _start("monitor", lambda stop: watch.main(stop))
+    def monitor_start(body: MonitorBody | None = None) -> dict[str, Any]:
+        mode = (body.mode if body else "ik").strip()
+        if mode not in ("ik", "policy"):
+            raise HTTPException(status_code=400, detail=f"modo desconocido: {mode}")
+        if mode == "policy" and not paths.POLICY.is_file():
+            raise HTTPException(status_code=400, detail="no hay política entrenada todavía")
+        return _start("monitor", lambda stop: watch.main(stop, mode=mode))
 
     @app.post("/monitor/stop")
     def monitor_stop() -> dict[str, bool]:
         return _finish("monitor")
+
+    @app.post("/trials/{trial_id}/label")
+    def label_trial(trial_id: str, body: TrialLabelBody) -> dict[str, Any]:
+        if "/" in trial_id or "\\" in trial_id or ".." in trial_id:
+            raise HTTPException(status_code=400, detail="id de ensayo inválido")
+        meta_path = paths.TRIALS / trial_id / "meta.json"
+        if not meta_path.is_file():
+            raise HTTPException(status_code=404, detail=f"ensayo no encontrado: {trial_id}")
+        import json
+
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["approved"] = bool(body.approved)
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return {"id": trial_id, "approved": bool(body.approved)}
 
     @app.post("/calib/event")
     def calib_event(body: CalibEvent) -> dict[str, bool]:
@@ -240,6 +288,8 @@ def _routes(app: FastAPI) -> None:
             "calib": paths.CALIB.is_file(),
             "tips": paths.TIPS.is_file(),
             "grasp": paths.GRASP_POSE.is_file(),
+            "policy": paths.POLICY.is_file(),
+            "sim_aligned": motion.sim_alignment(),
             "model": see.MODEL,
             "leader_port": teach.LEADER_PORT,
             "follower_port": teach.FOLLOWER_PORT,
