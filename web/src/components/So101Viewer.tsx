@@ -8,7 +8,13 @@ const DEG = Math.PI / 180;
 const JOINT_KEYS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"] as const;
 
 /** Interactive Three.js viewport rendering the real LeRobot SO-101 URDF + STL meshes. */
-export function So101Viewer({ joints }: { joints?: Record<string, number> }) {
+export function So101Viewer({
+  joints,
+  photo,
+}: {
+  joints?: Record<string, number>;
+  photo?: string | null;
+}) {
   const hostRef = useRef<HTMLDivElement>(null);
   const jointsRef = useRef<Record<string, number> | undefined>(joints);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -194,6 +200,15 @@ export function So101Viewer({ joints }: { joints?: Record<string, number> }) {
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan" />
         <span>3D · LeRobot SO-101</span>
       </div>
+
+      {photo ? (
+        <div className="pointer-events-none absolute bottom-2.5 left-3 w-[148px] overflow-hidden rounded-md border border-border shadow-sm">
+          <img src={`data:image/jpeg;base64,${photo}`} alt="cámara en vivo" className="aspect-[4/3] w-full object-cover" />
+          <span className="absolute bottom-1 left-1.5 rounded bg-card/80 px-1 font-mono text-[9px] text-muted-foreground backdrop-blur-sm">
+            cámara
+          </span>
+        </div>
+      ) : null}
 
       <div className="pointer-events-none absolute right-3 bottom-2.5 rounded-md bg-card/75 px-2 py-0.5 font-mono text-[10px] text-muted-foreground backdrop-blur-sm">
         {joints ? "telemetría en vivo" : "arrastra para rotar"}

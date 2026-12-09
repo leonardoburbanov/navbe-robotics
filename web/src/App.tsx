@@ -194,7 +194,16 @@ export default function App() {
       </div>
 
       <main>
-        {view === "journey" && <Journey status={status} connected={connected} joints={state.joints} onNavigate={go} />}
+        {view === "journey" && (
+          <Journey
+            status={status}
+            connected={connected}
+            joints={state.joints}
+            photo={state.photo_jpeg}
+            job={state.job}
+            onNavigate={go}
+          />
+        )}
         {view === "calibrate" && <Calibrate state={state} connected={connected} status={status} />}
         {view === "vision" && <Vision state={state} connected={connected} />}
         {view === "monitor" && <Monitor state={state} connected={connected} status={status} onNavigate={go} />}

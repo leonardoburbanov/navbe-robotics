@@ -146,6 +146,14 @@ def _routes(app: FastAPI) -> None:
     def leader() -> dict[str, Any]:
         return _start("leader", _open_leader_console)
 
+    @app.post("/jobs/teleop")
+    def teleop_start() -> dict[str, Any]:
+        return _start("teleop", lambda stop: teach.teach(stop, save_pose=False))
+
+    @app.post("/jobs/teleop/stop")
+    def teleop_stop() -> dict[str, bool]:
+        return _finish("teleop")
+
     @app.post("/jobs/teach")
     def teach_start() -> dict[str, Any]:
         return _start("teach", teach.teach)
