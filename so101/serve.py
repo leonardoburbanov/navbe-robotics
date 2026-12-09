@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from so101 import calibrate, live, motion, paths, see, table, teach, watch
+from so101 import calibrate, live, motion, paths, policy, see, synth, table, teach, watch
 from so101.operator import Cancelled, Pick, WebOperator
 
 CALIB_KEYS = {"click", "s", "w", "undo", "enter", "quit"}
@@ -177,6 +177,34 @@ def _routes(app: FastAPI) -> None:
     @app.post("/jobs/vision")
     def vision() -> dict[str, Any]:
         return _start("vision", _vision)
+
+    @app.post("/jobs/train")
+    def train_start() -> dict[str, Any]:
+        return _start("train", synth.run)
+
+    @app.post("/jobs/train/stop")
+    def train_stop() -> dict[str, bool]:
+        return _finish("train")
+
+    @app.get("/synth/summary")
+    def synth_summary() -> dict[str, Any]:
+        return synth.dataset_summary()
+
+    @app.post("/jobs/policy/train")
+    def policy_train_start() -> dict[str, Any]:
+        return _start("policy-train", policy.train)
+
+    @app.post("/jobs/policy/train/stop")
+    def policy_train_stop() -> dict[str, bool]:
+        return _finish("policy-train")
+
+    @app.post("/jobs/policy/eval")
+    def policy_eval_start() -> dict[str, Any]:
+        return _start("policy-eval", policy.evaluate)
+
+    @app.post("/jobs/policy/eval/stop")
+    def policy_eval_stop() -> dict[str, bool]:
+        return _finish("policy-eval")
 
     @app.post("/monitor/start")
     def monitor_start() -> dict[str, Any]:

@@ -1,6 +1,6 @@
 import "katex/dist/katex.min.css";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Compass, Eye, Gamepad2, KeyRound, Menu, Moon, Sun, Wrench } from "lucide-react";
+import { Compass, Eye, Gamepad2, KeyRound, Layers, Menu, Moon, Sun, Wrench } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import { Calibrate } from "@/views/Calibrate";
 import { Journey } from "@/views/Journey";
 import { Monitor } from "@/views/Monitor";
 import { Settings } from "@/views/Settings";
+import { Train } from "@/views/Train";
 import { Vision } from "@/views/Vision";
 import { useLive } from "./useLive";
 
@@ -24,6 +25,7 @@ const VIEWS: { id: View; label: string; icon: typeof Compass }[] = [
   { id: "calibrate", label: "Taller", icon: Wrench },
   { id: "vision", label: "Ojo IA", icon: Eye },
   { id: "monitor", label: "Arena", icon: Gamepad2 },
+  { id: "train", label: "Entrenar", icon: Layers },
   { id: "settings", label: "Ajustes", icon: KeyRound },
 ];
 
@@ -207,6 +209,7 @@ export default function App() {
         {view === "calibrate" && <Calibrate state={state} connected={connected} status={status} />}
         {view === "vision" && <Vision state={state} connected={connected} />}
         {view === "monitor" && <Monitor state={state} connected={connected} status={status} onNavigate={go} />}
+        {view === "train" && <Train state={state} connected={connected} />}
         {view === "settings" && <Settings onSaved={refreshStatus} />}
       </main>
 

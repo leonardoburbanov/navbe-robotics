@@ -33,8 +33,70 @@ export type SetupStatus = {
   follower_port: string;
 };
 
+/** One parallel MuJoCo simulation card in the Train tab. */
+export type TrainEnv = {
+  id: number;
+  status: "planeando" | "corriendo" | "ok" | "fallo";
+  detail: string;
+  jpeg: string;
+};
+
+/** Aggregate outcome of the parallel MuJoCo rollouts. */
+export type TrainState = {
+  envs: TrainEnv[];
+  result: {
+    attempts: number;
+    successes: number;
+    failures: number;
+    last_ok_jpeg: string;
+    last_ok_label: string;
+  };
+};
+
+/** Saved policy training metadata returned by GET /synth/summary. */
+export type PolicyMeta = {
+  episodes_used: number;
+  frames_used: number;
+  epochs: number;
+  final_loss: number;
+  loss_history: number[];
+  device: string;
+  trained_at: string;
+};
+
+/** Disk-backed synthetic dataset summary from GET /synth/summary. */
+export type SynthSummary = {
+  episodes: number;
+  frames: number;
+  poses: { x: number; y: number; yaw_deg: number }[];
+  policy: PolicyMeta | null;
+};
+
+/** Live PyTorch BC training progress published under policy_train. */
+export type PolicyTrainState = {
+  status: "running" | "done";
+  epoch: number;
+  epochs: number;
+  loss: number | null;
+  loss_history: number[];
+  device: string;
+  episodes_used: number;
+  frames_used: number;
+};
+
+/** Live closed-loop neural policy evaluation published under policy_eval. */
+export type PolicyEvalState = {
+  status: "running" | "ok" | "fallo";
+  step: number;
+  n_steps: number;
+  jpeg: string;
+  covered: boolean;
+  lift_cm: number;
+  marker_pose?: { x: number; y: number; yaw_deg: number };
+};
+
 /** Top-level console screen. */
-export type View = "journey" | "calibrate" | "vision" | "monitor" | "settings";
+export type View = "journey" | "calibrate" | "vision" | "monitor" | "train" | "settings";
 
 /** Live state pushed by so101.live, so101.watch and so101.serve. */
 export type LiveState = {
@@ -72,4 +134,7 @@ export type LiveState = {
   job?: JobState;
   calib?: CalibPrompt | null;
   vision?: VisionResult;
+  train?: TrainState;
+  policy_train?: PolicyTrainState;
+  policy_eval?: PolicyEvalState;
 };
