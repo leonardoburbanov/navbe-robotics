@@ -75,7 +75,8 @@ flowchart LR
 ## Simulation and Learning
 
 - **Simulation:** `navbe.env.NavbeEnv` is a Gymnasium environment, reproducible from a seed. `configs/randomization.yaml` defines the levels `none`, `visual`, `dynamics` (friction, mass, damping, actuator gain, backlash, latency, marker pose noise) and `full`.
-- **Synthetic data:** `navbe.synth` runs 4 environments with a scripted IK expert. Each episode records its seed, randomization level and whether the marker ended inside the sheet; training only imitates the successful ones. The expert currently succeeds in only a few percent of episodes.
+- **Synthetic data:** `navbe.synth` runs 4 environments with a scripted expert (`navbe.expert`) that aims the finger pads at the marker. Each episode records its seed, randomization level and whether the marker ended inside the sheet; training only imitates the successful ones.
+- **Expert success rate** (60 seeds per level): `none` 83 %, `visual` 85 %, `dynamics` 68 %, `full` 73 %.
 - **Policy:** `navbe.policy` trains an MLP (11 -> 128 -> 128 -> 6) with MSE on normalized data. Input: the 6 joint positions, the marker pose (x, y, sin yaw, cos yaw), and normalized episode time. Output: the 6 joint targets.
 - **Evaluation:** the trained policy runs closed-loop in MuJoCo without the IK planner, and success is checked with the same `table.covered()` gate.
 - **Train tab:** the panel shows the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout.
@@ -197,6 +198,7 @@ navbe-robotics/
 ├── navbe/
 │   ├── calibrate.py   # homography, table plane, zero pose, touch-down
 │   ├── env.py         # Gymnasium environment, reproducible from a seed
+│   ├── expert.py      # scripted pick-and-place that generates sim demonstrations
 │   ├── hw.py          # the one place that builds the follower and leader
 │   ├── live.py        # FastAPI + WebSocket state bus
 │   ├── motion.py      # MuJoCo load, IK, joint tracks, render

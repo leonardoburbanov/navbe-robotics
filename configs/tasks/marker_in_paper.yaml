@@ -5,5 +5,3 @@ spawn:
   radius_m: [0.15, 0.23]
   angle_rad: [-0.75, 0.75]
   yaw_deg: [-90, 90]
-# Table plane z = a*x + b*y + c handed to the scripted expert. 5 mm up centres the pads on the barrel.
-grasp_plane: [0.0, 0.0, 0.005]

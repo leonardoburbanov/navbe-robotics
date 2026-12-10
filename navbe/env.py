@@ -8,7 +8,7 @@ import gymnasium as gym
 import mujoco
 import numpy as np
 
-from navbe import motion
+from navbe import expert, motion
 from navbe.randomize import Randomizer
 from navbe.robots import ACTIVE
 from navbe.task import MarkerInPaper
@@ -96,14 +96,14 @@ class NavbeEnv(gym.Env):
         return self._observe(), reward, False, truncated, {"success": success}
 
     def expert_plan(self) -> list[dict[str, float]]:
-        """Scripted IK trajectory for the current episode. Raises RuntimeError if unreachable."""
+        """Scripted demonstration for the current episode. Raises RuntimeError if unreachable."""
         saved = self.data.qpos.copy()
         # IK runs with the real gripper stop so the fixed pad clears the barrel on the way down.
         self._set_gripper_floor(self._grip_low)
         try:
             self.data.qpos[:] = self._start_qpos
             mujoco.mj_forward(self.model, self.data)
-            frames, _ = motion.track(self.model, self.data, z_plane=self.task.grasp_plane)
+            frames = expert.plan(self.model, self.data)
         finally:
             self._set_gripper_floor(motion.GRIP_SIM_LOW)
             self.data.qpos[:] = saved

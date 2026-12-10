@@ -17,7 +17,6 @@ class MarkerInPaper:
     def __init__(self) -> None:
         cfg = yaml.safe_load((CONFIGS / "marker_in_paper.yaml").read_text(encoding="utf-8"))
         self.spawn = cfg["spawn"]
-        self.grasp_plane: list[float] = cfg["grasp_plane"]
 
     def sample(self, model: mujoco.MjModel, data: mujoco.MjData, rng: np.random.Generator) -> dict[str, float]:
         """Place the marker at a reachable pose outside the sheet and return that pose."""

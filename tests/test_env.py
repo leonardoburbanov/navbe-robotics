@@ -77,3 +77,16 @@ def test_success_means_marker_inside_the_sheet() -> None:
     env.data.qpos[adr + 3 : adr + 7] = [1.0, 0.0, 0.0, 0.0]
     mujoco.mj_forward(env.model, env.data)
     assert env.task.success(env.model, env.data)
+
+
+def test_expert_solves_the_nominal_task() -> None:
+    env = NavbeEnv("none")
+    wins = 0
+    for seed in range(10):
+        env.reset(seed=seed)
+        frames = env.expert_plan()
+        env.max_steps = len(frames)
+        for frame in frames:
+            *_, info = env.step(np.array([frame[f"{n}.pos"] for n in motion.JOINTS], dtype=np.float32))
+        wins += info["success"]
+    assert wins >= 7  # about 83 % over 60 seeds when written; near zero means the grasp broke
