@@ -3,7 +3,6 @@ import { AlertTriangle, Brain, CheckCircle2, Layers, Play, Square } from "lucide
 
 import skeletonSim from "@/assets/skeleton-sim.jpg";
 import { EaseCurve } from "@/components/EaseCurve";
-import { FlowRail, type FlowItem } from "@/components/FlowRail";
 import { Frame } from "@/components/Frame";
 import { Joints } from "@/components/Joints";
 import { Blueprint, MapSvg } from "@/components/Map";
@@ -12,23 +11,17 @@ import { Step } from "@/components/Step";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiCall } from "@/lib/api";
+import { jpeg } from "@/lib/format";
+import { useRobot } from "@/lib/robot";
 import { useAction } from "@/lib/useAction";
 import type { ArenaMode, LiveState, SetupStatus, View } from "@/types";
-
-const REST_SAMPLE: Record<string, number> = {
-  "shoulder_pan.pos": 1.5,
-  "shoulder_lift.pos": -104,
-  "elbow_flex.pos": 96.8,
-  "wrist_flex.pos": 73.1,
-  "wrist_roll.pos": 0.4,
-  "gripper.pos": 42.8,
-};
 
 /** Autonomous play arena: live camera, MuJoCo twin, table radar, stage math, joints and S-curve. */
 export function Monitor({
   state,
   connected,
   status,
+  hasPolicy,
   mode,
   onModeChange,
   onNavigate,
@@ -36,57 +29,27 @@ export function Monitor({
   state: LiveState;
   connected: boolean;
   status: SetupStatus | null;
+  hasPolicy: boolean;
   mode: ArenaMode;
   onModeChange: (mode: ArenaMode) => void;
   onNavigate: (view: View) => void;
 }) {
   const { run, pending } = useAction();
+  const spec = useRobot();
+  const restSample = Object.fromEntries(Object.entries(spec?.rest ?? {}).map(([j, v]) => [`${j}.pos`, v]));
   const [approvedOverride, setApprovedOverride] = useState<Record<string, boolean>>({});
   const active = state.stage ?? "idle";
   const running = state.job?.status === "running";
   const monitorOn = running && state.job?.name === "monitor";
   const busyWithOther = running && !monitorOn;
-  const hasPolicy = Boolean(status?.policy || state.policy_train?.status === "done");
   const effectiveMode: ArenaMode = mode === "policy" && !hasPolicy ? "ik" : mode;
   const needsSetup = status !== null && (!status.openrouter || !status.calib || !status.profile);
   const simMisaligned = status?.sim_aligned && !status.sim_aligned.ok;
   const lastTrial = state.last_trial;
   const trialApproved = lastTrial ? (approvedOverride[lastTrial.id] ?? lastTrial.approved) : false;
 
-  const flowSteps: FlowItem[] = [
-    {
-      id: "align",
-      label: "Alinear",
-      hint: "MuJoCo debe coincidir con el brazo real",
-      done: status?.sim_aligned?.ok === true,
-      onOpen: () => onNavigate("calibrate"),
-    },
-    {
-      id: "train",
-      label: "Política",
-      hint: "entrena una política en Entrenar",
-      done: hasPolicy,
-      onOpen: () => onNavigate("train"),
-    },
-    {
-      id: "run",
-      label: "Arena",
-      hint: "elige IK clásico o Política y pulsa Iniciar",
-      done: Boolean(lastTrial),
-    },
-    {
-      id: "review",
-      label: "Revisar",
-      hint: "marca el ensayo para reentrenar y vuelve a Entrenar",
-      done: Boolean(lastTrial && trialApproved),
-      onOpen: lastTrial ? () => onNavigate("train") : undefined,
-    },
-  ];
-
   return (
     <div className="grid gap-4">
-      <FlowRail steps={flowSteps} />
-
       {needsSetup && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-gold/40 bg-gold/10 px-4 py-3 text-sm">
           <div className="flex items-center gap-2">
@@ -257,7 +220,7 @@ export function Monitor({
       <div className="grid gap-4 md:grid-cols-2">
         <Step number="01 · CÁMARA" title="Vista real · 640×480">
           <Frame
-            src={state.photo_jpeg ? `data:image/jpeg;base64,${state.photo_jpeg}` : null}
+            src={jpeg(state.photo_jpeg)}
             alt="foto anotada"
             fallback={
               <div className="p-4">
@@ -268,7 +231,7 @@ export function Monitor({
         </Step>
         <Step number="02 · GEMELO" title="Simulación MuJoCo · 640×480">
           <Frame
-            src={state.sim_jpeg ? `data:image/jpeg;base64,${state.sim_jpeg}` : null}
+            src={jpeg(state.sim_jpeg)}
             alt="render del gemelo"
             fallback={<img src={skeletonSim} alt="muestra del gemelo MuJoCo" className="h-full w-full object-cover" />}
           />
@@ -286,7 +249,7 @@ export function Monitor({
 
       <div className="grid gap-4 md:grid-cols-2">
         <Step number="05 · TELEMETRÍA" title="Articulaciones y ángulos">
-          <Joints joints={state.joints ?? REST_SAMPLE} sample={!state.joints} />
+          <Joints joints={state.joints ?? restSample} sample={!state.joints} />
         </Step>
         <Step number="06 · PERFIL" title="Curva S de suavizado">
           <EaseCurve s={state.s ?? 0} />

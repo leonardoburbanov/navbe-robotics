@@ -5,15 +5,15 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
-const MODELS_DIR = path.resolve(fileURLToPath(new URL("../Simulation/SO101", import.meta.url)));
+const MODELS_DIR = path.resolve(fileURLToPath(new URL("../Simulation", import.meta.url)));
 
-/** Serve Simulation/SO101 under /models without duplicating 16 MB of STL meshes into web/public. */
-function serveSo101Models(): Plugin {
+/** Serve every robot under Simulation/ at /models without copying STL meshes into web/public. */
+function serveRobotModels(): Plugin {
   const middleware = (req: { url?: string }, res: { statusCode: number; setHeader: (k: string, v: string) => void; end: (b?: Buffer | string) => void }, next: () => void) => {
     if (!req.url?.startsWith("/models/")) return next();
     const rel = decodeURIComponent(req.url.slice("/models/".length).split("?")[0]);
     const full = path.resolve(MODELS_DIR, rel);
-    if (!full.startsWith(MODELS_DIR) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    if (!full.startsWith(MODELS_DIR + path.sep) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
       res.statusCode = 404;
       res.end("Not found");
       return;
@@ -27,7 +27,7 @@ function serveSo101Models(): Plugin {
   };
 
   return {
-    name: "serve-so101-models",
+    name: "serve-robot-models",
     configureServer(server) {
       server.middlewares.use(middleware);
     },
@@ -38,7 +38,7 @@ function serveSo101Models(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), serveSo101Models()],
+  plugins: [react(), tailwindcss(), serveRobotModels()],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

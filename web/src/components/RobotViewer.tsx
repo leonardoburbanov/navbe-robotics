@@ -4,17 +4,20 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import URDFLoader, { type URDFRobot } from "urdf-loader";
 
-const DEG = Math.PI / 180;
-const JOINT_KEYS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"] as const;
+import { jpeg } from "@/lib/format";
+import { armJoints, useRobot } from "@/lib/robot";
 
-/** Interactive Three.js viewport rendering the real LeRobot SO-101 URDF + STL meshes. */
-export function So101Viewer({
+const DEG = Math.PI / 180;
+
+/** Interactive Three.js viewport rendering the active robot's URDF + STL meshes. */
+export function RobotViewer({
   joints,
   photo,
 }: {
   joints?: Record<string, number>;
   photo?: string | null;
 }) {
+  const spec = useRobot();
   const hostRef = useRef<HTMLDivElement>(null);
   const jointsRef = useRef<Record<string, number> | undefined>(joints);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -25,7 +28,11 @@ export function So101Viewer({
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
+    if (!host || !spec) return;
+    setStatus("loading");
+    const arm = armJoints(spec);
+    const [shut, open] = spec.gripper_urdf_rad;
+    const setGripper = (r: URDFRobot, percent: number) => r.setJointValue("gripper", shut + (percent / 100) * (open - shut));
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(
@@ -126,7 +133,8 @@ export function So101Viewer({
     };
 
     urdfLoader.load(
-      "/models/so101_new_calib.urdf",
+      // Vite serves the repo's Simulation/ folder under /models.
+      `/models/${spec.urdf.replace(/^Simulation\//, "")}`,
       (loaded) => {
         if (disposed) return;
         // URDF is Z-up; rotate into Three.js Y-up
@@ -158,21 +166,17 @@ export function So101Viewer({
       if (robot) {
         const live = jointsRef.current;
         if (live) {
-          for (const name of JOINT_KEYS) {
+          for (const name of arm) {
             const deg = live[`${name}.pos`];
             if (typeof deg === "number") robot.setJointValue(name, deg * DEG);
           }
           const grip = live["gripper.pos"];
-          if (typeof grip === "number") robot.setJointValue("gripper", (grip / 100) * 1.1 - 0.1);
+          if (typeof grip === "number") setGripper(robot, grip);
         } else {
-          // Gentle alive idle pose when no live robot telemetry is streaming
+          // Gentle idle motion around a half-folded rest pose when nothing is streaming
           const t = (now - startTime) * 0.001;
-          robot.setJointValue("shoulder_pan", Math.sin(t * 0.55) * 0.42);
-          robot.setJointValue("shoulder_lift", -0.35 + Math.sin(t * 0.8) * 0.12);
-          robot.setJointValue("elbow_flex", 0.55 + Math.cos(t * 0.8) * 0.12);
-          robot.setJointValue("wrist_flex", 0.65 + Math.sin(t * 0.8) * 0.08);
-          robot.setJointValue("wrist_roll", Math.sin(t * 0.9) * 0.25);
-          robot.setJointValue("gripper", 0.25 + (Math.sin(t * 1.3) * 0.5 + 0.5) * 0.45);
+          arm.forEach((name, i) => robot?.setJointValue(name, spec.rest[name] * 0.35 * DEG + Math.sin(t * 0.8 + i) * 0.15));
+          setGripper(robot, 40 + Math.sin(t * 1.3) * 25);
         }
       }
       controls.update();
@@ -190,7 +194,7 @@ export function So101Viewer({
         host.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [spec]);
 
   return (
     <div className="relative flex h-[280px] w-full flex-col overflow-hidden rounded-xl border border-callline bg-secondary/80 sm:h-[320px]">
@@ -198,12 +202,12 @@ export function So101Viewer({
 
       <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-2 rounded-md border border-border bg-card/85 px-2.5 py-1 font-mono text-[11px] text-soft backdrop-blur-sm">
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan" />
-        <span>3D · SO-101</span>
+        <span>3D · {spec?.name ?? "sin servidor"}</span>
       </div>
 
       {photo ? (
         <div className="pointer-events-none absolute bottom-2.5 left-3 w-[148px] overflow-hidden rounded-md border border-border shadow-sm">
-          <img src={`data:image/jpeg;base64,${photo}`} alt="cámara en vivo" className="aspect-[4/3] w-full object-cover" />
+          <img src={jpeg(photo) ?? undefined} alt="cámara en vivo" className="aspect-[4/3] w-full object-cover" />
           <span className="absolute bottom-1 left-1.5 rounded bg-card/80 px-1 font-mono text-[9px] text-muted-foreground backdrop-blur-sm">
             cámara
           </span>
@@ -216,12 +220,12 @@ export function So101Viewer({
 
       {status === "loading" && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center bg-secondary/70 font-mono text-xs text-muted-foreground">
-          Cargando modelo 3D SO-101…
+          {spec ? `Cargando modelo 3D ${spec.name}…` : "Enciende el servidor para ver el robot"}
         </div>
       )}
       {status === "error" && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center bg-secondary/80 px-4 text-center font-mono text-xs text-warn">
-          No se pudieron cargar los archivos STL de Simulation/SO101.
+          No se pudo cargar el modelo 3D de {spec?.name}.
         </div>
       )}
     </div>

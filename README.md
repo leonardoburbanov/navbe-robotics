@@ -20,7 +20,7 @@ The same task runs in two worlds:
 | Policy (`navbe/policy.py`) | Behavior-cloning MLP in PyTorch (CUDA when available), evaluated closed-loop in MuJoCo |
 | Control panel API (`navbe/serve.py`) | FastAPI jobs (one robot job at a time) plus the live WebSocket |
 | MuJoCo twin (`Simulation/SO101/`) | URDF and MJCF model of the arm, the table, the sheet, and the marker |
-| Web viewer (`web/`) | React + Vite panel: calibration, live monitor, vision, 3D URDF viewer, training, and settings |
+| Web viewer (`web/`) | React + Vite panel that follows the pipeline: onboarding, sim, data, training, evaluation, experiments, and health |
 | Local artifacts (`data/`, gitignored) | Calibration, grasp pose, real trials, synthetic episodes, and the trained policy |
 
 ## Task Status
@@ -81,7 +81,7 @@ flowchart LR
 - **Policy:** `navbe.policy` trains an MLP (5 -> 256 -> 256 -> 256 -> 6) with MSE on normalized data. Input: the marker pose (x, y, sin yaw, cos yaw) and normalized episode time. Output: the 6 joint targets.
 - **Evaluation:** the trained policy drives MuJoCo without the IK planner, and success is checked with the same `table.covered()` gate. Experiments report the success rate over many new scenes with a 95 % confidence interval.
 - **Runs:** every training saves `runs/<id>/` with its checkpoint and a `manifest.json` (configuration, git commit, library versions, data hash, results).
-- **Train tab:** the panel shows the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout.
+- **Panel:** the Sim, Datos, Entrenamiento and Evaluación screens show the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout. Experimentos lists every run with its success rates.
 
 ## Failure Detection
 
@@ -240,7 +240,7 @@ Synthetic generation and policy training and evaluation run from the panel's Tra
 navbe-robotics/
 ├── configs/           # robots, tasks, randomization levels, experiments
 ├── navbe/
-│   ├── api/           # panel routes: system, hardware, learning
+│   ├── api/           # panel routes: system, hardware, learning, robots
 │   ├── calibrate.py   # homography, table plane, zero pose, touch-down
 │   ├── dataset.py     # the one episode store (LeRobotDataset v3) and its validation
 │   ├── env.py         # Gymnasium environment, reproducible from a seed
@@ -269,7 +269,7 @@ navbe-robotics/
 ├── Simulation/SO101/  # scene.xml, MJCF, URDF, meshes
 ├── web/src/
 │   ├── views/         # Calibrate, Journey, Monitor, Vision, Train, Settings
-│   └── components/    # So101Viewer (Three.js + URDF), Map, Joints, StageMath, ...
+│   └── components/    # RobotViewer (Three.js + URDF), Map, Joints, StageMath, ...
 ├── runs/              # gitignored: one folder per training run
 └── data/              # gitignored: calibration, grasp pose, trials, dataset, policy
 ```
