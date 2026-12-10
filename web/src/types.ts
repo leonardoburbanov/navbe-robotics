@@ -110,6 +110,22 @@ export type PolicyTrainState = {
   frames_used: number;
 };
 
+/** Live leader vs follower comparison published by teach.mirror. */
+export type MirrorState = {
+  leader: Record<string, number>;
+  follower: Record<string, number>;
+  delta: Record<string, number>;
+  tip_xyz: number[];
+};
+
+/** Saved joint offsets and gripper thresholds from GET /profile. */
+export type RobotProfile = {
+  joint_offsets_deg: Record<string, number>;
+  gripper_hold: number;
+  gripper_open?: number;
+  sim_aligned?: SimAlignment;
+};
+
 /** Summary of the most recent Arena trial for retraining feedback. */
 export type LastTrial = {
   id: string;
@@ -167,6 +183,7 @@ export type LiveState = {
   trial?: string;
   mode?: ArenaMode;
   last_trial?: LastTrial;
+  mirror?: MirrorState;
   job?: JobState;
   calib?: CalibPrompt | null;
   vision?: VisionResult;

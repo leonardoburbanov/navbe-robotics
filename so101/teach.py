@@ -172,6 +172,63 @@ def record_demo(stop: threading.Event) -> dict:
             leader.disconnect()
 
 
+def mirror(stop: threading.Event) -> None:
+    """Teleop with the leader while streaming live camera, MuJoCo render, and leader/follower deltas."""
+    park.require_serial(LEADER_PORT, FOLLOWER_PORT)
+    leader = SO101Leader(SO101LeaderConfig(port=LEADER_PORT, id=LEADER_ID))
+    follower = SO101Follower(
+        SO101FollowerConfig(port=FOLLOWER_PORT, id=FOLLOWER_ID, disable_torque_on_disconnect=False)
+    )
+    leader.connect()
+    follower.connect()
+    cam = _open_cam()
+    model, data = motion.load()
+    renderer = motion.make_renderer(model, width=480, height=360)
+    tick = 0
+    try:
+        while not stop.is_set():
+            started = time.perf_counter()
+            action = leader.get_action()
+            follower.send_action(action)
+            obs = follower.get_observation()
+            motion.apply_action(model, data, obs)
+            tick += 1
+            if tick % 3 == 0:
+                leader_d = {k: round(float(v), 2) for k, v in action.items()}
+                follower_d = {k: round(float(v), 2) for k, v in obs.items()}
+                delta_d = {k: round(follower_d[k] - leader_d[k], 2) for k in leader_d if k in follower_d}
+                event: dict = {
+                    "stage": "mirror",
+                    "joints": follower_d,
+                    "sim_jpeg": motion.render_jpeg(renderer, data),
+                    "tip_xy": motion.tip_xy(model, data),
+                    "mirror": {
+                        "leader": leader_d,
+                        "follower": follower_d,
+                        "delta": delta_d,
+                        "tip_xyz": [round(float(v), 4) for v in data.site("gripperframe").xpos],
+                    },
+                    "message": "espejo sim-to-real activo",
+                }
+                if cam is not None:
+                    photo = _cam_jpeg(cam)
+                    if photo is not None:
+                        event["photo_jpeg"] = photo
+                live.publish(event)
+            delay = DT - (time.perf_counter() - started)
+            if delay > 0:
+                time.sleep(delay)
+    finally:
+        renderer.close()
+        if cam is not None:
+            cam.disconnect()
+        if follower.is_connected:
+            follower.disconnect()
+        if leader.is_connected:
+            leader.disconnect()
+        live.publish({"stage": "idle", "message": "espejo detenido"})
+
+
 def _open_cam() -> see.OpenCVCamera | None:
     """Open the overhead camera, or None if it is busy or missing.
 

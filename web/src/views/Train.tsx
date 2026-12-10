@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Brain, CheckCircle2, Gamepad2, Play, Radio, Sparkles, Square } from "lucide-react";
 
+import { FlowRail, type FlowItem } from "@/components/FlowRail";
 import { Frame } from "@/components/Frame";
 import { Step } from "@/components/Step";
 import { Badge } from "@/components/ui/badge";
@@ -182,9 +183,52 @@ export function Train({
   const hasPolicy = Boolean(summary?.policy || state.policy_train?.status === "done");
   const evalState = state.policy_eval;
   const simAligned = status?.sim_aligned;
+  const realInPolicy = summary?.policy?.real_episodes ?? 0;
+
+  const flowSteps: FlowItem[] = [
+    {
+      id: "align",
+      label: "Alinear",
+      hint: "zero-pose, hover y touch-z en Taller",
+      done: simAligned?.ok === true,
+      onOpen: () => onNavigate("calibrate"),
+    },
+    {
+      id: "data",
+      label: "Generar datos",
+      hint: "al menos 3 episodios (sim y/o demo con líder)",
+      done: diskEpisodes + realEpisodes >= 3,
+    },
+    {
+      id: "train",
+      label: "Entrenar",
+      hint: "elige la fuente y pulsa Entrenar política",
+      done: hasPolicy,
+    },
+    {
+      id: "validate",
+      label: "Validar",
+      hint: "pasa la prueba closed-loop en MuJoCo",
+      done: evalState?.status === "ok",
+    },
+    {
+      id: "arena",
+      label: "Arena",
+      hint: "pulsa Probar en Arena",
+      done: state.last_trial?.mode === "policy",
+    },
+    {
+      id: "retrain",
+      label: "Reentrenar",
+      hint: "guarda ensayos reales válidos y entrena con fuente Híbrido",
+      done: realInPolicy > 0,
+    },
+  ];
 
   return (
     <div className="grid gap-4">
+      <FlowRail steps={flowSteps} />
+
       {simAligned && !simAligned.ok && (
         <div className="flex flex-wrap items-start justify-between gap-3 rounded-md border border-gold/40 bg-gold/10 px-4 py-3 text-sm">
           <div className="space-y-1">
@@ -205,12 +249,9 @@ export function Train({
       )}
 
       {simAligned?.ok && (
-        <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 font-mono text-xs text-emerald-400">
-          <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4" />
-            MuJoCo alineado con zero-pose y calibración de mesa
-          </span>
-          <span>1. Sim · 2. Entrenar · 3. Arena · 4. Reentrenar</span>
+        <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 font-mono text-xs text-emerald-400">
+          <CheckCircle2 className="h-4 w-4" />
+          MuJoCo alineado con zero-pose y calibración de mesa
         </div>
       )}
 
@@ -250,7 +291,7 @@ export function Train({
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="space-y-3">
             <div className="flex items-center justify-between font-mono text-xs text-muted-foreground">
-              <span>1. Simulación en paralelo (física mj_step)</span>
+              <span>Paso 2 · Generación en paralelo (mj_step)</span>
               <span>
                 Sesión: {result.successes}/{result.attempts} ({rate}%)
               </span>
@@ -284,7 +325,7 @@ export function Train({
             <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-mono text-xs font-semibold uppercase tracking-wide text-soft">
-                  1 · Dataset en disco (Sim + Real)
+                  Paso 2 · Datos en disco (sim + reales)
                 </h3>
                 <div className="flex gap-1.5">
                   {!demoOn ? (
@@ -345,7 +386,7 @@ export function Train({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h3 className="font-mono text-xs font-semibold uppercase tracking-wide text-soft">
-                    2 · Entrenar política (PyTorch BC)
+                    Paso 3 · Entrenar política (PyTorch BC)
                   </h3>
                   {device && (
                     <Badge variant="outline" className="font-mono text-[10px]">
@@ -410,7 +451,7 @@ export function Train({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h3 className="font-mono text-xs font-semibold uppercase tracking-wide text-soft">
-                    3 · Validar en sim y pasar a Arena
+                    Paso 4 · Validar en sim (luego Paso 5 · Arena)
                   </h3>
                   {evalState && (
                     <Badge

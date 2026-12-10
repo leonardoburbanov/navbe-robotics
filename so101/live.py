@@ -22,6 +22,8 @@ _state: dict[str, Any] = {"stage": "idle", "message": "esperando"}
 _loop: asyncio.AbstractEventLoop | None = None
 _clients: set[Any] = set()
 _started = False
+_server: uvicorn.Server | None = None
+_thread: threading.Thread | None = None
 
 
 def publish(event: dict[str, Any]) -> None:
@@ -114,7 +116,7 @@ def start(
             _clients.discard(websocket)
 
     def run() -> None:
-        global _loop
+        global _loop, _server
         _loop = asyncio.new_event_loop()
         asyncio.set_event_loop(_loop)
 
@@ -126,11 +128,28 @@ def start(
         _loop.set_exception_handler(_quiet_reset)
         config = uvicorn.Config(app, log_level="warning")
         server = uvicorn.Server(config)
+        _server = server
         _loop.run_until_complete(server.serve(sockets=[sock]))
 
+    global _thread
     thread = threading.Thread(target=run, name="so101-live", daemon=True)
+    _thread = thread
     thread.start()
     if not ready.wait(5):
         raise SystemExit(f"El visor no llegó a escuchar en {host}:{port}.")
     _started = True
     print(f"visor en ws://{host}:{port}/ws", flush=True)
+
+
+def stop(timeout: float = 3.0) -> None:
+    """Gracefully stop the Uvicorn server so ports are released without killing the terminal."""
+    global _started, _server, _thread
+    server = _server
+    thread = _thread
+    if server is not None:
+        server.should_exit = True
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=timeout)
+    _server = None
+    _thread = None
+    _started = False

@@ -3,6 +3,7 @@ import { AlertTriangle, Brain, CheckCircle2, Layers, Play, Square } from "lucide
 
 import skeletonSim from "@/assets/skeleton-sim.jpg";
 import { EaseCurve } from "@/components/EaseCurve";
+import { FlowRail, type FlowItem } from "@/components/FlowRail";
 import { Frame } from "@/components/Frame";
 import { Joints } from "@/components/Joints";
 import { Blueprint, MapSvg } from "@/components/Map";
@@ -52,8 +53,40 @@ export function Monitor({
   const lastTrial = state.last_trial;
   const trialApproved = lastTrial ? (approvedOverride[lastTrial.id] ?? lastTrial.approved) : false;
 
+  const flowSteps: FlowItem[] = [
+    {
+      id: "align",
+      label: "Alinear",
+      hint: "MuJoCo debe coincidir con el brazo real",
+      done: status?.sim_aligned?.ok === true,
+      onOpen: () => onNavigate("calibrate"),
+    },
+    {
+      id: "train",
+      label: "Política",
+      hint: "entrena una política en Entrenar",
+      done: hasPolicy,
+      onOpen: () => onNavigate("train"),
+    },
+    {
+      id: "run",
+      label: "Arena",
+      hint: "elige IK clásico o Política y pulsa Iniciar",
+      done: Boolean(lastTrial),
+    },
+    {
+      id: "review",
+      label: "Revisar",
+      hint: "marca el ensayo para reentrenar y vuelve a Entrenar",
+      done: Boolean(lastTrial && trialApproved),
+      onOpen: lastTrial ? () => onNavigate("train") : undefined,
+    },
+  ];
+
   return (
     <div className="grid gap-4">
+      <FlowRail steps={flowSteps} />
+
       {needsSetup && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-gold/40 bg-gold/10 px-4 py-3 text-sm">
           <div className="flex items-center gap-2">
@@ -135,6 +168,13 @@ export function Monitor({
           </div>
         }
       >
+        {!hasPolicy && (
+          <p className="font-mono text-xs text-muted-foreground">
+            Modo Política bloqueado: primero entrena una política en <strong className="text-foreground">Entrenar</strong>{" "}
+            (paso 3 del flujo).
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={monitorOn ? "default" : "outline"} className="font-mono">
             {monitorOn ? "VIGILANDO" : "EN ESPERA"}

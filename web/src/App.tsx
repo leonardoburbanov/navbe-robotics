@@ -1,6 +1,6 @@
 import "katex/dist/katex.min.css";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Compass, Eye, Gamepad2, KeyRound, Layers, Menu, Moon, Sun, Wrench } from "lucide-react";
+import { Compass, Eye, Gamepad2, KeyRound, Layers, Menu, Moon, Power, Square, Sun, Wrench } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -125,7 +125,36 @@ export default function App() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {connected && state.job?.status === "running" && (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                apiCall("POST", "/jobs/stop")
+                  .then(() => botToast.info(`Deteniendo ${state.job?.name ?? "proceso"}`))
+                  .catch((err) => botToast.error("No se pudo detener", err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              <Square className="mr-1.5 h-3.5 w-3.5" />
+              Detener {state.job.name}
+            </Button>
+          )}
+          {connected && (
+            <Button
+              variant="outline"
+              size="sm"
+              title="Cerrar limpiamente el servidor Python (so101.serve)"
+              onClick={() => {
+                apiCall("POST", "/shutdown")
+                  .then(() => botToast.info("Apagando servidor backend", "Puertos serie y socket liberados."))
+                  .catch((err) => botToast.error("No se pudo apagar", err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              <Power className="mr-1.5 h-3.5 w-3.5" />
+              Apagar API
+            </Button>
+          )}
           <Badge variant={connected ? "outline" : "secondary"} className={connected ? "border-ok/50 text-ok" : ""}>
             <span
               className={`mr-1.5 inline-block h-2 w-2 rounded-full ${connected ? "bg-ok" : "bg-muted-foreground"}`}
