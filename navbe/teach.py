@@ -6,22 +6,16 @@ import json
 import threading
 import time
 
-try:
-    from lerobot.robots.so101_follower import SO101Follower, SO101FollowerConfig
-except ImportError:
-    from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
-from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
-
 import cv2
 import numpy as np
 
-from so101 import live, motion, park, paths, see, table
+from navbe import hw, live, motion, park, paths, see, table
+from navbe.robots import ACTIVE
 
-LEADER_PORT = "COM3"
-LEADER_ID = "my_awesome_leader_arm"
-FOLLOWER_PORT = "COM4"
-FOLLOWER_ID = "follower"
-JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+LEADER_PORT = ACTIVE.leader.port
+LEADER_ID = ACTIVE.leader.id
+FOLLOWER_PORT = ACTIVE.follower.port
+JOINTS = ACTIVE.joints
 DT = 1.0 / 30.0
 
 
@@ -32,10 +26,8 @@ def teach(stop: threading.Event, save_pose: bool = True) -> dict[str, float]:
     update gripper_hold in data/robot_profile.json.
     """
     park.require_serial(LEADER_PORT, FOLLOWER_PORT)
-    leader = SO101Leader(SO101LeaderConfig(port=LEADER_PORT, id=LEADER_ID))
-    follower = SO101Follower(
-        SO101FollowerConfig(port=FOLLOWER_PORT, id=FOLLOWER_ID, disable_torque_on_disconnect=False)
-    )
+    leader = hw.make_leader()
+    follower = hw.make_follower()
     leader.connect()
     follower.connect()
     cam = _open_cam()
@@ -81,10 +73,8 @@ def teach(stop: threading.Event, save_pose: bool = True) -> dict[str, float]:
 def record_demo(stop: threading.Event) -> dict:
     """Record a full leader-follower demonstration into data/demos/<timestamp>/ for BC training."""
     park.require_serial(LEADER_PORT, FOLLOWER_PORT)
-    leader = SO101Leader(SO101LeaderConfig(port=LEADER_PORT, id=LEADER_ID))
-    follower = SO101Follower(
-        SO101FollowerConfig(port=FOLLOWER_PORT, id=FOLLOWER_ID, disable_torque_on_disconnect=False)
-    )
+    leader = hw.make_leader()
+    follower = hw.make_follower()
     leader.connect()
     follower.connect()
     cam = see.open_cam()
@@ -175,10 +165,8 @@ def record_demo(stop: threading.Event) -> dict:
 def mirror(stop: threading.Event) -> None:
     """Teleop with the leader while streaming live camera, MuJoCo render, and leader/follower deltas."""
     park.require_serial(LEADER_PORT, FOLLOWER_PORT)
-    leader = SO101Leader(SO101LeaderConfig(port=LEADER_PORT, id=LEADER_ID))
-    follower = SO101Follower(
-        SO101FollowerConfig(port=FOLLOWER_PORT, id=FOLLOWER_ID, disable_torque_on_disconnect=False)
-    )
+    leader = hw.make_leader()
+    follower = hw.make_follower()
     leader.connect()
     follower.connect()
     cam = _open_cam()

@@ -13,7 +13,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from so101 import live, motion, park, paths, synth, table
+from navbe import live, motion, park, paths, synth, table
 
 DataSource = Literal["synth", "real", "hybrid"]
 

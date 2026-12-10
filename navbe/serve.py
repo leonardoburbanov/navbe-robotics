@@ -1,6 +1,6 @@
 """Control panel API: one robot job at a time, started from the Vite viewer.
 
-Run with `uv run python -m so101.serve`. The same port also carries the live WebSocket
+Run with `uv run python -m navbe.serve`. The same port also carries the live WebSocket
 that watch.py publishes to, so the panel and the monitor share one process.
 """
 
@@ -17,8 +17,9 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from so101 import calibrate, live, motion, paths, policy, see, synth, table, teach, watch
-from so101.operator import Cancelled, Pick, WebOperator
+from navbe import calibrate, live, motion, paths, policy, see, synth, table, teach, watch
+from navbe.operator import Cancelled, Pick, WebOperator
+from navbe.robots import ACTIVE
 
 CALIB_KEYS = {"click", "s", "w", "undo", "enter", "quit"}
 _lock = threading.Lock()
@@ -129,7 +130,7 @@ def _open_leader_console(stop: threading.Event) -> None:
         "uv",
         "run",
         "lerobot-calibrate",
-        "--teleop.type=so101_leader",
+        f"--teleop.type={ACTIVE.id}_leader",
         f"--teleop.port={teach.LEADER_PORT}",
         f"--teleop.id={teach.LEADER_ID}",
     ]
@@ -177,7 +178,7 @@ def _write_env(name: str, value: str) -> None:
 
 
 def _routes(app: FastAPI) -> None:
-    """Register the panel routes on the FastAPI app that so101.live serves."""
+    """Register the panel routes on the FastAPI app that navbe.live serves."""
 
     @app.get("/jobs")
     def jobs() -> dict[str, Any]:

@@ -1,4 +1,4 @@
-/** Panel API on the same host as the live socket (served by so101.serve). */
+/** Panel API on the same host as the live socket (served by navbe.serve). */
 export const API_URL = `http://${location.hostname}:8765`;
 
 /** Call the panel API and return its JSON. Errors carry the FastAPI detail text. */

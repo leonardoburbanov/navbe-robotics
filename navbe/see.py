@@ -14,8 +14,8 @@ import numpy as np
 from lerobot.cameras.opencv.camera_opencv import OpenCVCamera
 from lerobot.cameras.opencv.configuration_opencv import ColorMode, Cv2Backends, OpenCVCameraConfig
 
-from so101 import paths
-from so101 import table
+from navbe import paths
+from navbe import table
 
 INDEX = 0
 MODEL = "anthropic/claude-sonnet-4.5"

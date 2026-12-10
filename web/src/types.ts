@@ -1,4 +1,4 @@
-/** Robot job currently owned by so101.serve. */
+/** Robot job currently owned by navbe.serve. */
 export type JobState = {
   name: string | null;
   status: "idle" | "running";
@@ -148,7 +148,7 @@ export type PolicyEvalState = {
 /** Top-level console screen. */
 export type View = "journey" | "calibrate" | "vision" | "monitor" | "train" | "settings";
 
-/** Live state pushed by so101.live, so101.watch and so101.serve. */
+/** Live state pushed by navbe.live, navbe.watch and navbe.serve. */
 export type LiveState = {
   stage?: string;
   message?: string;

@@ -1,0 +1,23 @@
+# Everything that is specific to this arm and this bench. Joint limits come from the MJCF.
+id: so101
+name: SO-101
+mjcf: Simulation/SO101/scene.xml
+urdf: Simulation/SO101/so101_new_calib.urdf
+
+# Motor order, as LeRobot names them. The gripper is last and runs 0..100, the rest in degrees.
+joints: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper]
+# Joints the IK is allowed to move.
+ik_joints: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex]
+
+# Parked pose, in follower units.
+rest:
+  shoulder_pan: 1.5
+  shoulder_lift: -104.0
+  elbow_flex: 96.8
+  wrist_flex: 73.1
+  wrist_roll: 0.4
+  gripper: 42.8
+
+# USB ports and LeRobot calibration ids.
+follower: {port: COM4, id: follower}
+leader: {port: COM3, id: my_awesome_leader_arm}

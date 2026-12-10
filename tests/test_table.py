@@ -3,7 +3,7 @@
 import mujoco
 import numpy as np
 
-from so101 import motion, table
+from navbe import motion, table
 
 H = np.array([[1e-3, 2e-5, 0.05], [-1e-5, -1e-3, 0.24], [1e-5, 2e-5, 1.0]])
 

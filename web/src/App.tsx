@@ -78,7 +78,7 @@ export default function App() {
     if (connected && !prevConnectedRef.current) {
       botToast.success("Navbe Robotics en línea", "Socket en vivo activo en 127.0.0.1:8765");
     } else if (!connected && prevConnectedRef.current) {
-      botToast.warning("Conexión perdida con la consola", "Reintentando conectar con so101.serve…");
+      botToast.warning("Conexión perdida con la consola", "Reintentando conectar con navbe.serve…");
     }
     prevConnectedRef.current = connected;
   }, [connected]);
@@ -144,7 +144,7 @@ export default function App() {
             <Button
               variant="outline"
               size="sm"
-              title="Cerrar limpiamente el servidor Python (so101.serve)"
+              title="Cerrar limpiamente el servidor Python (navbe.serve)"
               onClick={() => {
                 apiCall("POST", "/shutdown")
                   .then(() => botToast.info("Apagando servidor backend", "Puertos serie y socket liberados."))

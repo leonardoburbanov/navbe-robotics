@@ -15,7 +15,7 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --no-install-package torch --no-install-package torchvision
       - run: uv pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
-      - run: uv run --no-sync ruff check so101 tests
+      - run: uv run --no-sync ruff check navbe tests
       - run: uv run --no-sync pytest -q
 
   web:

@@ -13,12 +13,12 @@ The same task runs in two worlds:
 
 | Component | Purpose |
 | --- | --- |
-| Watch cycle (`so101/watch.py`, `see.py`, `table.py`, `motion.py`) | Camera capture, homography mapping, inside/outside geometric gate, IK planning in MuJoCo, and replay on the follower |
-| Calibration (`so101/calibrate.py`) | Camera-to-table homography, tilted table plane, per-joint zero-pose offsets, and Z touch-down |
-| Teleoperation (`so101/teach.py`) | Leader-to-follower teleop with live joints and camera, and grasp-pose teaching |
-| Synthetic data (`so101/synth.py`) | 4 parallel MuJoCo scenes with contact physics, randomized marker pose, lighting, and tint; successful episodes only |
-| Policy (`so101/policy.py`) | Behavior-cloning MLP in PyTorch (CUDA when available), evaluated closed-loop in MuJoCo |
-| Control panel API (`so101/serve.py`) | FastAPI jobs (one robot job at a time) plus the live WebSocket |
+| Watch cycle (`navbe/watch.py`, `see.py`, `table.py`, `motion.py`) | Camera capture, homography mapping, inside/outside geometric gate, IK planning in MuJoCo, and replay on the follower |
+| Calibration (`navbe/calibrate.py`) | Camera-to-table homography, tilted table plane, per-joint zero-pose offsets, and Z touch-down |
+| Teleoperation (`navbe/teach.py`) | Leader-to-follower teleop with live joints and camera, and grasp-pose teaching |
+| Synthetic data (`navbe/synth.py`) | 4 parallel MuJoCo scenes with contact physics, randomized marker pose, lighting, and tint; successful episodes only |
+| Policy (`navbe/policy.py`) | Behavior-cloning MLP in PyTorch (CUDA when available), evaluated closed-loop in MuJoCo |
+| Control panel API (`navbe/serve.py`) | FastAPI jobs (one robot job at a time) plus the live WebSocket |
 | MuJoCo twin (`Simulation/SO101/`) | URDF and MJCF model of the arm, the table, the sheet, and the marker |
 | Web viewer (`web/`) | React + Vite panel: calibration, live monitor, vision, 3D URDF viewer, training, and settings |
 | Local artifacts (`data/`, gitignored) | Calibration, grasp pose, real trials, synthetic episodes, and the trained policy |
@@ -67,15 +67,15 @@ flowchart LR
 
 ## Real Cycle: Observe -> Decide -> Act
 
-- **Observe:** the overhead camera (index `0`) takes a photo. `so101.table` maps the sheet and the highlighter into MuJoCo with the homography and the fitted table plane.
-- **Decide:** when geometry says the whole highlighter is inside the sheet, the cycle skips the LLM. Otherwise `so101.see` sends the photo and the mapped poses to `anthropic/claude-sonnet-4.5` through OpenRouter, constrained to exactly two approved task phrases.
-- **Act:** `so101.motion` solves IK (damped least squares, locked wrist), builds cosine joint tracks, and replays them on MuJoCo and on the follower.
+- **Observe:** the overhead camera (index `0`) takes a photo. `navbe.table` maps the sheet and the highlighter into MuJoCo with the homography and the fitted table plane.
+- **Decide:** when geometry says the whole highlighter is inside the sheet, the cycle skips the LLM. Otherwise `navbe.see` sends the photo and the mapped poses to `anthropic/claude-sonnet-4.5` through OpenRouter, constrained to exactly two approved task phrases.
+- **Act:** `navbe.motion` solves IK (damped least squares, locked wrist), builds cosine joint tracks, and replays them on MuJoCo and on the follower.
 - **Guardrail:** geometry is the safety gate. The LLM selects between approved strings and never produces joint commands.
 
 ## Simulation and Learning
 
-- **Synthetic data:** `so101.synth` runs 4 independent MuJoCo scenes that step real contact physics (`mj_step`). Each episode samples a reachable marker pose outside the sheet and randomizes lighting and marker tint. An episode is saved only when `table.covered()` confirms the marker ended fully inside the sheet.
-- **Policy:** `so101.policy` trains an MLP (11 -> 128 -> 128 -> 6) with MSE on normalized data. Input: the 6 joint positions, the marker pose (x, y, sin yaw, cos yaw), and normalized episode time. Output: the 6 joint targets.
+- **Synthetic data:** `navbe.synth` runs 4 independent MuJoCo scenes that step real contact physics (`mj_step`). Each episode samples a reachable marker pose outside the sheet and randomizes lighting and marker tint. An episode is saved only when `table.covered()` confirms the marker ended fully inside the sheet.
+- **Policy:** `navbe.policy` trains an MLP (11 -> 128 -> 128 -> 6) with MSE on normalized data. Input: the 6 joint positions, the marker pose (x, y, sin yaw, cos yaw), and normalized episode time. Output: the 6 joint targets.
 - **Evaluation:** the trained policy runs closed-loop in MuJoCo without the IK planner, and success is checked with the same `table.covered()` gate.
 - **Train tab:** the panel shows the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout.
 
@@ -94,7 +94,7 @@ flowchart LR
 
 ## Models
 
-SO-101 is the model wired up today (`so101/`, `Simulation/SO101/`). Later models land beside it; they do not replace this package.
+SO-101 is the model wired up today. Its joints, rest pose, MJCF and USB ports live in `configs/robots/so101.yaml`; other models will add their own file there.
 
 ## References
 
@@ -147,7 +147,7 @@ OPENROUTER_API_KEY=your_key_here
 Terminal A (control panel API + WebSocket):
 
 ```bash
-uv run python -m so101.serve
+uv run python -m navbe.serve
 ```
 
 Terminal B (web panel):
@@ -164,7 +164,7 @@ Open [http://127.0.0.1:5173/](http://127.0.0.1:5173/). From there you can calibr
 Replay the newest real trial:
 
 ```bash
-uv run python -m so101.watch --demo
+uv run python -m navbe.watch --demo
 ```
 
 ---
@@ -173,16 +173,16 @@ uv run python -m so101.watch --demo
 
 | Command | Purpose |
 | --- | --- |
-| `uv run python -m so101.serve` | Control panel API and live WebSocket on port `8765` |
-| `uv run python -m so101.calibrate` | Touch the 4 sheet corners with the tip, then click them, and save the homography |
-| `uv run python -m so101.calibrate --clicks` | Redo only the clicks with the saved tips |
-| `uv run python -m so101.calibrate --hover` | Torque-on calibration with 4 table probes |
-| `uv run python -m so101.calibrate --touch-z` | Lower the pad in 2 mm steps until it touches the sheet at 4 corners |
-| `uv run python -m so101.calibrate --zero-pose` | Record per-joint offsets between the CAD zero pose and LeRobot degrees |
-| `uv run python -m so101.teach` | Leader-follower teleop; save the grasp pose on stop |
-| `uv run python -m so101.watch` | Full live cycle (camera + LLM + motion + WebSocket) |
-| `uv run python -m so101.watch --demo` | Replay the latest saved trajectory without hardware |
-| `uv run python -m so101.park` | Move the follower to the rest pose and release torque |
+| `uv run python -m navbe.serve` | Control panel API and live WebSocket on port `8765` |
+| `uv run python -m navbe.calibrate` | Touch the 4 sheet corners with the tip, then click them, and save the homography |
+| `uv run python -m navbe.calibrate --clicks` | Redo only the clicks with the saved tips |
+| `uv run python -m navbe.calibrate --hover` | Torque-on calibration with 4 table probes |
+| `uv run python -m navbe.calibrate --touch-z` | Lower the pad in 2 mm steps until it touches the sheet at 4 corners |
+| `uv run python -m navbe.calibrate --zero-pose` | Record per-joint offsets between the CAD zero pose and LeRobot degrees |
+| `uv run python -m navbe.teach` | Leader-follower teleop; save the grasp pose on stop |
+| `uv run python -m navbe.watch` | Full live cycle (camera + LLM + motion + WebSocket) |
+| `uv run python -m navbe.watch --demo` | Replay the latest saved trajectory without hardware |
+| `uv run python -m navbe.park` | Move the follower to the rest pose and release torque |
 
 Synthetic generation and policy training and evaluation run from the panel's Train view (`/jobs/train`, `/jobs/policy/train`, `/jobs/policy/eval`).
 
@@ -192,14 +192,17 @@ Synthetic generation and policy training and evaluation run from the panel's Tra
 
 ```text
 navbe-robotics/
-├── so101/
+├── configs/robots/    # one YAML per robot: joints, rest pose, model files, ports
+├── navbe/
 │   ├── calibrate.py   # homography, table plane, zero pose, touch-down
+│   ├── hw.py          # the one place that builds the follower and leader
 │   ├── live.py        # FastAPI + WebSocket state bus
 │   ├── motion.py      # MuJoCo load, IK, joint tracks, render
 │   ├── operator.py    # calibration input from the console or the panel
 │   ├── park.py        # rest pose and torque release
 │   ├── paths.py
 │   ├── policy.py      # behavior-cloning MLP: train and closed-loop eval
+│   ├── robots.py      # loads and validates configs/robots
 │   ├── see.py         # camera and LLM task selection
 │   ├── serve.py       # control panel jobs
 │   ├── synth.py       # parallel synthetic episodes
@@ -247,5 +250,5 @@ git checkout -b feat/short-name
 ## Notes
 
 - Run Python commands from repository root, not from `web/`.
-- If port `8765` is busy, close previous `so101.watch` processes first.
+- If port `8765` is busy, close previous `navbe.watch` processes first.
 - If highlighter detection fails repeatedly, verify camera index and lighting before retrying.

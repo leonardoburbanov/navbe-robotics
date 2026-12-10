@@ -1,10 +1,10 @@
-"""Golden values recorded from so101.motion before the refactor."""
+"""Golden values recorded from navbe.motion before the refactor."""
 
 import mujoco
 import numpy as np
 import pytest
 
-from so101 import motion
+from navbe import motion
 
 
 def test_reach_golden() -> None:

@@ -203,7 +203,7 @@ export function Journey({
           : "neutral";
 
   const botSay = !connected
-    ? "No veo el servidor local… enciende so101.serve"
+    ? "No veo el servidor local… enciende navbe.serve"
     : isTeleop
       ? "Teleoperación en vivo · mueve el brazo líder y observa el gemelo 3D"
       : isTeach
@@ -250,7 +250,7 @@ export function Journey({
                 </p>
                 <div className="inline-flex items-center gap-2 rounded-lg border border-callline bg-secondary px-3 py-2 font-mono text-xs text-cyan">
                   <Terminal className="h-3.5 w-3.5" />
-                  <span>uv run python -m so101.serve</span>
+                  <span>uv run python -m navbe.serve</span>
                 </div>
               </div>
             ) : isTeleop || isTeach ? (

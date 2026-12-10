@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from so101 import paths, policy
+from navbe import paths, policy
 
 ACTIONS = np.arange(30, dtype=np.float32).reshape(5, 6)
 

@@ -2,7 +2,7 @@
 
 Runs four independent MuJoCo scenes in one thread, steps real contact physics
 (mj_step), filters by table.covered(), saves successful episodes to data/synth/,
-and publishes 2x2 thumbnails + aggregate results over so101.live.
+and publishes 2x2 thumbnails + aggregate results over navbe.live.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import cv2
 import mujoco
 import numpy as np
 
-from so101 import live, motion, park, paths, table
+from navbe import live, motion, park, paths, table
 
 N_ENVS = 4
 RENDER_W = 320
@@ -256,7 +256,7 @@ def dataset_summary() -> dict:
         except Exception:
             policy_info = None
 
-    from so101 import policy as policy_mod
+    from navbe import policy as policy_mod
 
     real_episodes, real_frames = policy_mod.list_real_episodes()
 
