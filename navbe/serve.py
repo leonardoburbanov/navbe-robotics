@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from navbe import calibrate, live, motion, paths, policy, see, synth, table, teach, watch
+from navbe import calibrate, dataset, live, motion, paths, policy, see, synth, table, teach, watch
 from navbe.operator import Cancelled, Pick, WebOperator
 from navbe.robots import ACTIVE
 
@@ -336,6 +336,7 @@ def _routes(app: FastAPI) -> None:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         meta["approved"] = bool(body.approved)
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        dataset.set_approved(trial_id, bool(body.approved))
         return {"id": trial_id, "approved": bool(body.approved)}
 
     @app.post("/calib/event")

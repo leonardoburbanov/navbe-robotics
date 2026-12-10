@@ -5,14 +5,13 @@ from __future__ import annotations
 import json
 import threading
 import time
-from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import torch
 from torch import nn
 
-from navbe import live, motion, paths
+from navbe import dataset, live, motion, paths
 from navbe.env import NavbeEnv
 
 DataSource = Literal["synth", "real", "hybrid"]
@@ -35,140 +34,34 @@ def _build_mlp() -> nn.Sequential:
     )
 
 
-def _pack_episode(
-    obs: np.ndarray, actions: np.ndarray, mx: float, my: float, yaw_deg: float
-) -> tuple[np.ndarray, np.ndarray] | None:
-    """Build (X, Y) matrices for one episode."""
-    n = len(actions)
-    if n < 2 or len(obs) != n:
-        return None
-    yaw_rad = float(np.deg2rad(yaw_deg))
-    t_norm = np.linspace(0.0, 1.0, n, dtype=np.float32).reshape(-1, 1)
-    cond = np.tile(np.array([mx, my, np.sin(yaw_rad), np.cos(yaw_rad)], dtype=np.float32), (n, 1))
-    return np.hstack([obs.astype(np.float32), cond, t_norm]), actions.astype(np.float32)
+SOURCES: dict[str, tuple[str, ...]] = {
+    "synth": ("synth",),
+    "real": ("demo", "arena"),
+    "hybrid": ("synth", "demo", "arena"),
+}
 
 
-def _load_synth_or_demo_episode(folder: Path, require_ok: bool) -> tuple[np.ndarray, np.ndarray] | None:
-    """Load one episode from data/synth/ or data/demos/."""
-    meta_file = folder / "meta.json"
-    npz_file = folder / "joints.npz"
-    if not (folder.is_dir() and meta_file.is_file() and npz_file.is_file()):
-        return None
-    try:
-        meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        # Failed rollouts are kept for analysis, never imitated.
-        if meta.get("success") is False and meta.get("approved") is not True:
-            return None
-        if require_ok and meta.get("approved") is False:
-            return None
-        if require_ok and meta.get("covered") is False and meta.get("approved") is not True:
-            return None
-        pose = meta.get("marker_pose") or {}
-        mx = float(pose["x"])
-        my = float(pose["y"])
-        yaw_deg = float(pose.get("yaw_deg", 0.0))
-        data = np.load(npz_file)
-        actions = np.asarray(data["actions"] if "actions" in data else data["joints"], dtype=np.float32)
-        if "obs" in data and len(data["obs"]) == len(actions):
-            obs = np.asarray(data["obs"], dtype=np.float32)
-        else:
-            obs = np.vstack([actions[:1], actions[:-1]]).astype(np.float32)
-        return _pack_episode(obs, actions, mx, my, yaw_deg)
-    except Exception:
-        return None
-
-
-def _is_trial_usable(meta: dict[str, Any]) -> bool:
-    """Return True when a real Arena trial is approved or verified successful."""
-    if meta.get("approved") is True:
-        return True
-    if meta.get("approved") is False:
-        return False
-    outcome = meta.get("outcome") or {}
-    if outcome.get("succeeded") is True or outcome.get("covered") is True:
-        return True
-    diag = outcome.get("diagnosis") or {}
-    return diag.get("succeeded") is True
-
-
-def _load_trial_episode(folder: Path) -> tuple[np.ndarray, np.ndarray] | None:
-    """Load one approved/successful real Arena episode from data/trials/."""
-    meta_file = folder / "meta.json"
-    npz_file = folder / "joints.npz"
-    if not (folder.is_dir() and meta_file.is_file() and npz_file.is_file()):
-        return None
-    try:
-        meta = json.loads(meta_file.read_text(encoding="utf-8"))
-        if not _is_trial_usable(meta):
-            return None
-        marker_xy = meta.get("marker_xy")
-        if not marker_xy or len(marker_xy) < 2:
-            return None
-        mx, my = float(marker_xy[0]), float(marker_xy[1])
-        yaw_deg = float(meta.get("yaw_deg", 0.0))
-        actions = np.asarray(np.load(npz_file)["joints"], dtype=np.float32)
-        actual_file = folder / "actual_joints.npz"
-        if actual_file.is_file():
-            actual = np.asarray(np.load(actual_file)["joints"], dtype=np.float32)
-            obs = actual if len(actual) == len(actions) else np.vstack([actions[:1], actions[:-1]])
-        else:
-            obs = np.vstack([actions[:1], actions[:-1]])
-        return _pack_episode(obs, actions, mx, my, yaw_deg)
-    except Exception:
-        return None
+def _pack_episode(episode: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    """Build (X, Y): X is joints, marker pose and normalized time; Y is the joint targets."""
+    t_norm = np.linspace(0.0, 1.0, len(episode["actions"]), dtype=np.float32).reshape(-1, 1)
+    return np.hstack([episode["obs"], episode["cond"], t_norm]), episode["actions"]
 
 
 def list_real_episodes() -> tuple[int, int]:
-    """Return (episode_count, frame_count) of usable real episodes in data/demos/ and data/trials/."""
-    episodes = 0
-    frames = 0
-    if paths.DEMOS.is_dir():
-        for folder in sorted(paths.DEMOS.iterdir()):
-            ep = _load_synth_or_demo_episode(folder, require_ok=True)
-            if ep is not None:
-                episodes += 1
-                frames += len(ep[1])
-    if paths.TRIALS.is_dir():
-        for folder in sorted(paths.TRIALS.iterdir()):
-            ep = _load_trial_episode(folder)
-            if ep is not None:
-                episodes += 1
-                frames += len(ep[1])
-    return episodes, frames
+    """Return (episode_count, frame_count) of usable real episodes."""
+    real = [e for e in dataset.labels().values() if e["source"] in SOURCES["real"] and dataset.usable(e)]
+    return len(real), sum(e["n_frames"] for e in real)
 
 
 def _load_episodes(source: DataSource) -> tuple[list[tuple[np.ndarray, np.ndarray]], int, int]:
     """Load episodes according to source ('synth', 'real', or 'hybrid')."""
-    episodes: list[tuple[np.ndarray, np.ndarray]] = []
-    synth_count = 0
-    real_count = 0
-
-    if source in ("synth", "hybrid") and paths.SYNTH.is_dir():
-        for folder in sorted(paths.SYNTH.iterdir()):
-            ep = _load_synth_or_demo_episode(folder, require_ok=False)
-            if ep is not None:
-                episodes.append(ep)
-                synth_count += 1
-
-    if source in ("real", "hybrid"):
-        if paths.DEMOS.is_dir():
-            for folder in sorted(paths.DEMOS.iterdir()):
-                ep = _load_synth_or_demo_episode(folder, require_ok=True)
-                if ep is not None:
-                    episodes.append(ep)
-                    real_count += 1
-        if paths.TRIALS.is_dir():
-            for folder in sorted(paths.TRIALS.iterdir()):
-                ep = _load_trial_episode(folder)
-                if ep is not None:
-                    episodes.append(ep)
-                    real_count += 1
-
-    if len(episodes) < MIN_EPISODES:
+    loaded = dataset.load(SOURCES[source])
+    if len(loaded) < MIN_EPISODES:
         raise RuntimeError(
-            f"Se necesitan al menos {MIN_EPISODES} episodios para '{source}' (hay {len(episodes)})."
+            f"Se necesitan al menos {MIN_EPISODES} episodios para '{source}' (hay {len(loaded)})."
         )
-    return episodes, synth_count, real_count
+    synth_count = sum(e["source"] == "synth" for e in loaded)
+    return [_pack_episode(e) for e in loaded], synth_count, len(loaded) - synth_count
 
 
 def load_checkpoint() -> tuple[nn.Sequential, dict[str, Any]]:
