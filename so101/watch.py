@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Literal
 
 import cv2
-import mujoco
 import numpy as np
 
 from so101 import live
