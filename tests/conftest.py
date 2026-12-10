@@ -9,6 +9,6 @@ from navbe import motion, paths
 
 @pytest.fixture(autouse=True)
 def uncalibrated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    for name in ("PROFILE", "GRASP_POSE", "CALIB", "SYNTH", "DEMOS", "TRIALS"):
+    for name in ("PROFILE", "GRASP_POSE", "CALIB", "SYNTH", "DEMOS", "TRIALS", "DATASET"):
         monkeypatch.setattr(paths, name, tmp_path / name.lower())
     monkeypatch.setattr(motion, "_PROFILE_CACHE", None)

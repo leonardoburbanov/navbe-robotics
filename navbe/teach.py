@@ -9,7 +9,7 @@ import time
 import cv2
 import numpy as np
 
-from navbe import hw, live, motion, park, paths, see, table
+from navbe import dataset, hw, live, motion, park, paths, see, table
 from navbe.robots import ACTIVE
 
 LEADER_PORT = ACTIVE.leader.port
@@ -132,27 +132,23 @@ def record_demo(stop: threading.Event) -> dict:
         folder.mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(folder / "frame.jpg"), layout["drawn"])
         cv2.imwrite(str(folder / "after.jpg"), after_bgr)
-        np.savez_compressed(
-            folder / "joints.npz",
-            names=np.array(names),
-            obs=np.asarray(obs_rows, dtype=np.float32),
-            actions=np.asarray(act_rows, dtype=np.float32),
-        )
         meta = {
             "source": "leader-demo",
             "marker_pose": marker_pose,
             "n_frames": len(act_rows),
             "seconds": round(len(act_rows) * DT, 1),
             "covered": covered,
-            "approved": covered,
         }
         (folder / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        live.publish(
-            {
-                "stage": "idle",
-                "message": f"demo guardada ({len(act_rows)} frames, {'dentro' if covered else 'fuera'})",
-            }
-        )
+        message = f"demo guardada ({len(act_rows)} frames, {'dentro' if covered else 'fuera'})"
+        try:
+            dataset.add_episode(
+                f"demo-{folder.name}", "demo", np.asarray(obs_rows), np.asarray(act_rows),
+                marker_pose, success=covered,
+            )
+        except dataset.InvalidEpisode as exc:
+            message = f"demo descartada: {exc}"
+        live.publish({"stage": "idle", "message": message})
         return meta
     finally:
         cam.disconnect()

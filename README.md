@@ -77,6 +77,7 @@ flowchart LR
 - **Simulation:** `navbe.env.NavbeEnv` is a Gymnasium environment, reproducible from a seed. `configs/randomization.yaml` defines the levels `none`, `visual`, `dynamics` (friction, mass, damping, actuator gain, backlash, latency, marker pose noise) and `full`.
 - **Synthetic data:** `navbe.synth` runs 4 environments with a scripted expert (`navbe.expert`) that aims the finger pads at the marker. Each episode records its seed, randomization level and whether the marker ended inside the sheet; training only imitates the successful ones.
 - **Expert success rate** (60 seeds per level): `none` 83 %, `visual` 85 %, `dynamics` 68 %, `full` 73 %.
+- **Data:** synthetic episodes, leader demos and Arena trials go into one LeRobotDataset v3 in `data/dataset/`. Broken recordings (NaN, jumps, impossible angles, too short) are rejected. Training imitates episodes that succeeded, or that you approved. Import older recordings once with `uv run python -m navbe.migrate`.
 - **Policy:** `navbe.policy` trains an MLP (11 -> 128 -> 128 -> 6) with MSE on normalized data. Input: the 6 joint positions, the marker pose (x, y, sin yaw, cos yaw), and normalized episode time. Output: the 6 joint targets.
 - **Evaluation:** the trained policy runs closed-loop in MuJoCo without the IK planner, and success is checked with the same `table.covered()` gate.
 - **Train tab:** the panel shows the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout.
@@ -184,6 +185,7 @@ uv run python -m navbe.watch --demo
 | `uv run python -m navbe.teach` | Leader-follower teleop; save the grasp pose on stop |
 | `uv run python -m navbe.watch` | Full live cycle (camera + LLM + motion + WebSocket) |
 | `uv run python -m navbe.watch --demo` | Replay the latest saved trajectory without hardware |
+| `uv run python -m navbe.migrate` | Import recordings from `data/synth`, `data/demos` and `data/trials` into the dataset |
 | `uv run python -m navbe.park` | Move the follower to the rest pose and release torque |
 
 Synthetic generation and policy training and evaluation run from the panel's Train view (`/jobs/train`, `/jobs/policy/train`, `/jobs/policy/eval`).
@@ -197,9 +199,11 @@ navbe-robotics/
 ├── configs/robots/    # one YAML per robot: joints, rest pose, model files, ports
 ├── navbe/
 │   ├── calibrate.py   # homography, table plane, zero pose, touch-down
+│   ├── dataset.py     # the one episode store (LeRobotDataset v3) and its validation
 │   ├── env.py         # Gymnasium environment, reproducible from a seed
 │   ├── expert.py      # scripted pick-and-place that generates sim demonstrations
 │   ├── hw.py          # the one place that builds the follower and leader
+│   ├── migrate.py     # imports recordings made before dataset.py
 │   ├── live.py        # FastAPI + WebSocket state bus
 │   ├── motion.py      # MuJoCo load, IK, joint tracks, render
 │   ├── operator.py    # calibration input from the console or the panel

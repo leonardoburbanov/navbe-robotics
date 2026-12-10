@@ -13,6 +13,7 @@ from typing import Literal
 import cv2
 import numpy as np
 
+from navbe import dataset
 from navbe import hw
 from navbe import live
 from navbe import motion
@@ -682,6 +683,10 @@ def _save_outcome(
     meta["outcome"] = outcome
     meta["approved"] = covered
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    try:
+        dataset.add_trial(folder)
+    except Exception as exc:  # never stop the arm loop because of bookkeeping
+        print(f"[datos] ensayo no añadido al dataset: {exc}")
 
 
 if __name__ == "__main__":

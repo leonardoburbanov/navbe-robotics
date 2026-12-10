@@ -1,24 +1,21 @@
 """Parallel synthetic rollout generator for the Train tab.
 
-Runs four NavbeEnv instances in one thread with the scripted expert, saves every
-episode (successful or not, labelled) to data/synth/, and publishes 2x2
+Runs four NavbeEnv instances in one thread with the scripted expert, adds every
+episode (successful or not, labelled) to the dataset, and publishes 2x2
 thumbnails + aggregate results over navbe.live. Each episode records the seed and
 randomization level that reproduce it.
 """
 
 from __future__ import annotations
 
-import base64
 import json
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
-import cv2
 import numpy as np
 
-from navbe import live, motion, paths
+from navbe import dataset, live, motion, paths
 from navbe.env import NavbeEnv
 
 N_ENVS = 4
@@ -85,66 +82,24 @@ def _step_slot(slot: _Slot) -> tuple[bool, bool]:
     return truncated, info["success"]
 
 
-def _save_episode(slot: _Slot, success: bool) -> Path:
-    """Save one synthetic episode to data/synth/ in the same layout as trials."""
+def _save_episode(slot: _Slot, success: bool) -> str:
+    """Append one rollout to the dataset and return its id."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    folder = paths.SYNTH / f"{stamp}-sim{slot.env_id + 1}-ep{slot.episode}"
-    folder.mkdir(parents=True, exist_ok=True)
-
-    raw = base64.standard_b64decode(slot.jpeg)
-    img = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
-    if img is not None:
-        cv2.imwrite(str(folder / "frame.jpg"), img)
-
+    episode_id = f"synth-{stamp}-sim{slot.env_id + 1}-ep{slot.episode}"
     names = [f"{name}.pos" for name in motion.JOINTS]
     actions = np.array([[f[name] for name in names] for f in slot.frames], dtype=np.float32)
-    obs = np.asarray(slot.obs_joints, dtype=np.float32)
-    np.savez_compressed(folder / "joints.npz", names=np.array(names), joints=actions, obs=obs, actions=actions)
-    meta = {
-        "env_id": slot.env_id + 1,
-        "episode": slot.episode,
-        "seed": slot.seed,
-        "randomization": slot.env.randomization,
-        "params": slot.env.params,
-        "marker_pose": slot.env.marker_pose,
-        "true_marker_pose": slot.env.true_pose,
-        "n_frames": len(slot.frames),
-        "seconds": round(len(slot.frames) * motion.DT, 1),
-        "success": success,
-    }
-    (folder / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    return folder
+    dataset.add_episode(
+        episode_id, "synth", np.asarray(slot.obs_joints), actions, slot.env.marker_pose, success,
+        seed=slot.seed, randomization=slot.env.randomization, params=slot.env.params,
+        true_marker_pose=slot.env.true_pose,
+    )
+    return episode_id
 
 
 def dataset_summary() -> dict:
-    """Summarize saved synthetic episodes in data/synth/ and any trained policy metadata."""
-    episodes = 0
-    failed = 0
-    frames = 0
-    poses: list[dict[str, float]] = []
-    if paths.SYNTH.is_dir():
-        for folder in sorted(paths.SYNTH.iterdir()):
-            meta_file = folder / "meta.json"
-            if not (folder.is_dir() and meta_file.is_file() and (folder / "joints.npz").is_file()):
-                continue
-            try:
-                meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if meta.get("success") is False:
-                failed += 1
-                continue
-            episodes += 1
-            frames += int(meta.get("n_frames", 0))
-            pose = meta.get("marker_pose")
-            if isinstance(pose, dict) and "x" in pose and "y" in pose:
-                poses.append(
-                    {
-                        "x": float(pose["x"]),
-                        "y": float(pose["y"]),
-                        "yaw_deg": float(pose.get("yaw_deg", 0.0)),
-                    }
-                )
+    """Summarize the synthetic episodes in the dataset and any trained policy metadata."""
+    synthetic = [e for e in dataset.labels().values() if e["source"] == "synth"]
+    good = [e for e in synthetic if dataset.usable(e)]
 
     policy_info: dict | None = None
     if paths.POLICY.is_file() and paths.POLICY_META.is_file():
@@ -158,12 +113,12 @@ def dataset_summary() -> dict:
     real_episodes, real_frames = policy_mod.list_real_episodes()
 
     return {
-        "episodes": episodes,
-        "failed_episodes": failed,
-        "frames": frames,
+        "episodes": len(good),
+        "failed_episodes": len(synthetic) - len(good),
+        "frames": sum(e["n_frames"] for e in good),
         "real_episodes": real_episodes,
         "real_frames": real_frames,
-        "poses": poses,
+        "poses": [e["marker_pose"] for e in good],
         "policy": policy_info,
     }
 
@@ -241,13 +196,17 @@ def run(
                     finished_any = True
                     attempts += 1
                     slot.jpeg = slot.env.jpeg()
-                    folder = _save_episode(slot, success)
+                    try:
+                        episode_id = _save_episode(slot, success)
+                    except dataset.InvalidEpisode as exc:
+                        episode_id = "descartado"
+                        print(f"[datos] episodio descartado: {exc}")
                     if success:
                         successes += 1
                         slot.status = "ok"
                         slot.detail = f"ep {slot.episode} · dentro"
                         last_ok_jpeg = slot.jpeg
-                        last_ok_label = f"Sim #{slot.env_id + 1} · ep {slot.episode} ({folder.name})"
+                        last_ok_label = f"Sim #{slot.env_id + 1} · ep {slot.episode} ({episode_id})"
                     else:
                         failures += 1
                         slot.status = "fallo"
