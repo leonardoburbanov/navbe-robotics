@@ -27,6 +27,8 @@ DROP_OFFSET = np.array([0.015, 0.012])
 # Lower it if the marker slips, raise it if the servo still stalls on the plastic.
 GRIP_HOLD = 10.0
 GRIP_OPEN = 65.0
+# ponytail: sim-only lower stop for the jaw during mj_step, so it can pinch the 19 mm barrel.
+GRIP_SIM_LOW = -0.25
 SEGMENT_NAMES = [
     "reposo → hover",
     "hover → cerca",
@@ -385,6 +387,23 @@ def follow_grasp(model: mujoco.MjModel, data: mujoco.MjData) -> None:
     mujoco.mj_forward(model, data)
 
 
+def drive(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    action: dict[str, float],
+    offsets: dict[str, float],
+) -> None:
+    """Send one follower-unit action to the position actuators (call before mj_step)."""
+    for name in JOINTS[:-1]:
+        data.ctrl[model.actuator(name).id] = np.deg2rad(float(action[f"{name}.pos"]) + offsets[name])
+    grip = float(np.clip(action["gripper.pos"], 0.0, 100.0))
+    # The real servo stalls on the marker at the taught hold; in sim that command means fully closed.
+    if grip <= _grip_hold() + 1.0:
+        grip = 0.0
+    low, high = model.jnt_range[model.joint("gripper").id]
+    data.ctrl[model.actuator("gripper").id] = low + grip / 100.0 * (high - low)
+
+
 def verify_in_physics(
     model: mujoco.MjModel,
     data: mujoco.MjData,
@@ -411,23 +430,14 @@ def verify_in_physics(
     grip_a = model.actuator("gripper").id
     orig_low = float(model.jnt_range[grip_j, 0])
     orig_ctrl_low = float(model.actuator_ctrlrange[grip_a, 0])
-    grip_high = float(model.jnt_range[grip_j, 1])
-    act_ids = [model.actuator(name).id for name in JOINTS]
     substeps = max(1, int(round(DT / float(model.opt.timestep))))
 
-    # ponytail: match synth.py sim-only lower bound so the jaw can pinch the 19 mm barrel during mj_step.
-    sim_low = -0.25
-    model.jnt_range[grip_j, 0] = sim_low
-    model.actuator_ctrlrange[grip_a, 0] = sim_low
+    model.jnt_range[grip_j, 0] = GRIP_SIM_LOW
+    model.actuator_ctrlrange[grip_a, 0] = GRIP_SIM_LOW
     max_z = start_z
     try:
         for action in frames[:end_i]:
-            for name, act_id in zip(JOINTS[:-1], act_ids[:-1]):
-                sim.ctrl[act_id] = np.deg2rad(float(action[f"{name}.pos"]) + offsets[name])
-            grip_cmd = float(action["gripper.pos"])
-            if grip_cmd <= GRIP_HOLD + 1.0:
-                grip_cmd = 0.0
-            sim.ctrl[act_ids[-1]] = sim_low + grip_cmd / 100.0 * (grip_high - sim_low)
+            drive(model, sim, action, offsets)
             for _ in range(substeps):
                 mujoco.mj_step(model, sim)
             z = float(sim.geom("marker").xpos[2])
@@ -644,8 +654,12 @@ def _grip_qpos(model: mujoco.MjModel, follower_pos: float) -> float:
 
 def _hold_qpos(model: mujoco.MjModel) -> float:
     """Jaw angle for a light hold, using measured gripper_hold from robot_profile.json."""
-    hold = float(_load_profile().get("gripper_hold", GRIP_HOLD))
-    return _grip_qpos(model, hold)
+    return _grip_qpos(model, _grip_hold())
+
+
+def _grip_hold() -> float:
+    """Follower gripper command that holds the marker: taught value, else GRIP_HOLD."""
+    return float(_load_profile().get("gripper_hold", GRIP_HOLD))
 
 
 def _open_qpos(model: mujoco.MjModel) -> float:

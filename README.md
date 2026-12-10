@@ -16,7 +16,7 @@ The same task runs in two worlds:
 | Watch cycle (`navbe/watch.py`, `see.py`, `table.py`, `motion.py`) | Camera capture, homography mapping, inside/outside geometric gate, IK planning in MuJoCo, and replay on the follower |
 | Calibration (`navbe/calibrate.py`) | Camera-to-table homography, tilted table plane, per-joint zero-pose offsets, and Z touch-down |
 | Teleoperation (`navbe/teach.py`) | Leader-to-follower teleop with live joints and camera, and grasp-pose teaching |
-| Synthetic data (`navbe/synth.py`) | 4 parallel MuJoCo scenes with contact physics, randomized marker pose, lighting, and tint; successful episodes only |
+| Synthetic data (`navbe/synth.py`) | 4 seeded `NavbeEnv` scenes with contact physics and domain randomization; every episode saved and labelled success or failure |
 | Policy (`navbe/policy.py`) | Behavior-cloning MLP in PyTorch (CUDA when available), evaluated closed-loop in MuJoCo |
 | Control panel API (`navbe/serve.py`) | FastAPI jobs (one robot job at a time) plus the live WebSocket |
 | MuJoCo twin (`Simulation/SO101/`) | URDF and MJCF model of the arm, the table, the sheet, and the marker |
@@ -74,7 +74,8 @@ flowchart LR
 
 ## Simulation and Learning
 
-- **Synthetic data:** `navbe.synth` runs 4 independent MuJoCo scenes that step real contact physics (`mj_step`). Each episode samples a reachable marker pose outside the sheet and randomizes lighting and marker tint. An episode is saved only when `table.covered()` confirms the marker ended fully inside the sheet.
+- **Simulation:** `navbe.env.NavbeEnv` is a Gymnasium environment, reproducible from a seed. `configs/randomization.yaml` defines the levels `none`, `visual`, `dynamics` (friction, mass, damping, actuator gain, backlash, latency, marker pose noise) and `full`.
+- **Synthetic data:** `navbe.synth` runs 4 environments with a scripted IK expert. Each episode records its seed, randomization level and whether the marker ended inside the sheet; training only imitates the successful ones. The expert currently succeeds in only a few percent of episodes.
 - **Policy:** `navbe.policy` trains an MLP (11 -> 128 -> 128 -> 6) with MSE on normalized data. Input: the 6 joint positions, the marker pose (x, y, sin yaw, cos yaw), and normalized episode time. Output: the 6 joint targets.
 - **Evaluation:** the trained policy runs closed-loop in MuJoCo without the IK planner, and success is checked with the same `table.covered()` gate.
 - **Train tab:** the panel shows the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout.
@@ -195,6 +196,7 @@ navbe-robotics/
 ├── configs/robots/    # one YAML per robot: joints, rest pose, model files, ports
 ├── navbe/
 │   ├── calibrate.py   # homography, table plane, zero pose, touch-down
+│   ├── env.py         # Gymnasium environment, reproducible from a seed
 │   ├── hw.py          # the one place that builds the follower and leader
 │   ├── live.py        # FastAPI + WebSocket state bus
 │   ├── motion.py      # MuJoCo load, IK, joint tracks, render
@@ -202,11 +204,13 @@ navbe-robotics/
 │   ├── park.py        # rest pose and torque release
 │   ├── paths.py
 │   ├── policy.py      # behavior-cloning MLP: train and closed-loop eval
+│   ├── randomize.py   # domain randomization from configs/randomization.yaml
 │   ├── robots.py      # loads and validates configs/robots
 │   ├── see.py         # camera and LLM task selection
 │   ├── serve.py       # control panel jobs
 │   ├── synth.py       # parallel synthetic episodes
 │   ├── table.py       # table map, marker detection, inside/outside gate
+│   ├── task.py        # where episodes start and what counts as success
 │   ├── teach.py       # leader-follower teleop and grasp teaching
 │   └── watch.py       # live cycle and demo replay
 ├── Simulation/SO101/  # scene.xml, MJCF, URDF, meshes

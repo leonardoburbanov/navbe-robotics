@@ -8,12 +8,12 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-import mujoco
 import numpy as np
 import torch
 from torch import nn
 
-from navbe import live, motion, park, paths, synth, table
+from navbe import live, motion, paths
+from navbe.env import NavbeEnv
 
 DataSource = Literal["synth", "real", "hybrid"]
 
@@ -56,6 +56,9 @@ def _load_synth_or_demo_episode(folder: Path, require_ok: bool) -> tuple[np.ndar
         return None
     try:
         meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        # Failed rollouts are kept for analysis, never imitated.
+        if meta.get("success") is False and meta.get("approved") is not True:
+            return None
         if require_ok and meta.get("approved") is False:
             return None
         if require_ok and meta.get("covered") is False and meta.get("approved") is not True:
@@ -352,36 +355,22 @@ def train(stop: threading.Event | None = None, source: DataSource = "synth") -> 
     return meta
 
 
-def evaluate(stop: threading.Event | None = None) -> dict[str, Any]:
+def evaluate(
+    stop: threading.Event | None = None,
+    seed: int | None = None,
+    randomization: str = "visual",
+) -> dict[str, Any]:
     """Run the trained neural policy closed-loop in MuJoCo (no IK planner) and stream frames."""
     stop = stop or threading.Event()
     model, ckpt = load_checkpoint()
     n_steps = int(ckpt.get("avg_steps", 393))
+    seed = seed if seed is not None else int(time.time())
 
-    env = synth._make_env(0, int(time.time()) & 0xFFFF)
-    offsets = motion.arm_offsets()
-    grip_j = env.model.joint("gripper").id
-    grip_a = env.model.actuator("gripper").id
-    env.model.jnt_range[grip_j, 0] = -0.25
-    env.model.actuator_ctrlrange[grip_a, 0] = -0.25
-    env.grip_low = -0.25
-
+    env = NavbeEnv(randomization, max_steps=n_steps)
     try:
-        pose = synth._sample_marker_outside(env)
-        free = env.model.joint("marker_free").qposadr.item()
-        saved_marker = env.data.qpos[free : free + 7].copy()
-
-        env.data.qvel[:] = 0.0
-        rest = {f"{name}.pos": float(park.REST[name]) for name in motion.JOINTS}
-        motion.apply_action(env.model, env.data, rest)
-        env.data.qpos[free : free + 7] = saved_marker
-        mujoco.mj_forward(env.model, env.data)
-
-        mx = float(pose["x"])
-        my = float(pose["y"])
-        yaw_rad = float(np.deg2rad(float(pose["yaw_deg"])))
-        cond = np.array([mx, my, np.sin(yaw_rad), np.cos(yaw_rad)], dtype=np.float32)
-
+        obs, info = env.reset(seed=seed)
+        pose = info["marker_pose"]
+        n_joints = len(motion.JOINTS)
         start_z = float(env.data.geom("marker").xpos[2])
         max_z = start_z
         last_pub = 0.0
@@ -389,35 +378,19 @@ def evaluate(stop: threading.Event | None = None) -> dict[str, Any]:
         for step in range(n_steps):
             if stop.is_set():
                 break
-            obs = np.asarray(synth.read_obs(env, offsets), dtype=np.float32)
-            pred = predict_step(model, ckpt, obs, cond, step, n_steps)
-
-            for j, (name, act_id) in enumerate(zip(motion.JOINTS[:-1], env.act_ids[:-1])):
-                env.data.ctrl[act_id] = np.deg2rad(float(pred[j]) + offsets[name])
-            grip_cmd = float(np.clip(pred[5], 0.0, 100.0))
-            if grip_cmd <= motion.GRIP_HOLD + 1.0:
-                grip_cmd = 0.0
-            env.data.ctrl[env.act_ids[-1]] = env.grip_low + grip_cmd / 100.0 * (
-                env.grip_high - env.grip_low
-            )
-
-            for _ in range(env.substeps):
-                mujoco.mj_step(env.model, env.data)
-
-            z = float(env.data.geom("marker").xpos[2])
-            if z > max_z:
-                max_z = z
+            pred = predict_step(model, ckpt, obs[:n_joints], obs[n_joints:], step, n_steps)
+            obs, _reward, _terminated, _truncated, _info = env.step(pred)
+            max_z = max(max_z, float(env.data.geom("marker").xpos[2]))
 
             now = time.perf_counter()
             if (now - last_pub) >= EVAL_PUBLISH_DT:
-                jpeg = motion.render_jpeg(env.renderer, env.data)
                 live.publish(
                     {
                         "policy_eval": {
                             "status": "running",
                             "step": step + 1,
                             "n_steps": n_steps,
-                            "jpeg": jpeg,
+                            "jpeg": env.jpeg(),
                             "covered": False,
                             "lift_cm": round((max_z - start_z) * 100.0, 1),
                             "marker_pose": pose,
@@ -426,19 +399,19 @@ def evaluate(stop: threading.Event | None = None) -> dict[str, Any]:
                 )
                 last_pub = now
 
-        covered = bool(table.covered(env.model, env.data))
-        lift_cm = round((max_z - start_z) * 100.0, 1)
-        jpeg = motion.render_jpeg(env.renderer, env.data)
+        covered = env.task.success(env.model, env.data)
         out = {
             "status": "ok" if covered else "fallo",
             "step": n_steps,
             "n_steps": n_steps,
-            "jpeg": jpeg,
+            "jpeg": env.jpeg(),
             "covered": covered,
-            "lift_cm": lift_cm,
+            "lift_cm": round((max_z - start_z) * 100.0, 1),
             "marker_pose": pose,
+            "seed": seed,
+            "randomization": randomization,
         }
         live.publish({"policy_eval": out})
         return out
     finally:
-        env.renderer.close()
+        env.close()
