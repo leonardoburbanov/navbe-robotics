@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from navbe import dataset
+from navbe import health
 from navbe import hw
 from navbe import live
 from navbe import motion
@@ -168,6 +169,13 @@ def main(stop: threading.Event | None = None, mode: Literal["ik", "policy"] = "i
             obs = robot.get_observation()
             H_mat = np.asarray(layout["H"], dtype=np.float64)
             if mode == "policy" and pol_model is not None and pol_ckpt is not None:
+                cond = policy.condition(layout["marker_xy"], layout["yaw_deg"])
+                unfamiliar = health.out_of_distribution(cond, pol_ckpt)
+                if unfamiliar:
+                    print(f"[salud] {unfamiliar}")
+                    live.publish({"stage": "foto", "message": unfamiliar})
+                    time.sleep(POLL_SECONDS)
+                    continue
                 live.publish(
                     {
                         "stage": "trayectoria",
@@ -237,7 +245,7 @@ def main(stop: threading.Event | None = None, mode: Literal["ik", "policy"] = "i
             trial = _save_trial(layout, choice, frames, phys, mode="ik")
             print(f"ejecutando ({len(frames)} frames, {len(frames) * motion.DT:.1f}s) -> {trial.name}")
             live.publish({"stage": "servos", "message": "mezclando desde pose actual", "trial": trial.name})
-            _blend(robot, obs, frames[0], model, data, renderer, plan)
+            _blend(robot, obs, frames[0], model, data, renderer, plan, monitor=health.Monitor())
             play_info = _play(
                 robot, frames, model, data, renderer, plan, cam=cam, H=H_mat, trial=trial, stop=stop
             )
@@ -262,6 +270,9 @@ def main(stop: threading.Event | None = None, mode: Literal["ik", "policy"] = "i
     except KeyboardInterrupt:
         print("\nDetenido.")
         live.publish({"stage": "idle", "message": "detenido"})
+    except Exception as fault:
+        _stop_and_park(robot, model, data, renderer, fault)
+        raise
     finally:
         cam.disconnect()
         robot.disconnect()
@@ -378,7 +389,30 @@ def _go_rest(robot, model, data, renderer) -> None:
     _blend(robot, robot.get_observation(), goal, model, data, renderer, {})
 
 
-def _blend(robot, obs: dict, first: dict[str, float], model, data, renderer, plan: dict) -> None:
+def _stop_and_park(robot, model, data, renderer, fault: Exception) -> None:
+    """Stop pushing, then go slowly to rest. Torque stays on so the arm does not drop."""
+    print(f"[salud] FALLO: {fault}")
+    live.publish({"health": {"fault": str(fault), "time": time.strftime("%H:%M:%S")}})
+    try:
+        obs = robot.get_observation()
+        robot.send_action({f"{name}.pos": float(obs[f"{name}.pos"]) for name in motion.JOINTS})
+        time.sleep(0.5)
+        _go_rest(robot, model, data, renderer)
+        print("[salud] brazo en reposo")
+    except Exception as exc:
+        print(f"[salud] no se pudo estacionar, corta la alimentación: {exc}")
+
+
+def _blend(
+    robot,
+    obs: dict,
+    first: dict[str, float],
+    model,
+    data,
+    renderer,
+    plan: dict,
+    monitor: health.Monitor | None = None,
+) -> None:
     """Cosine-ease from the current follower pose to the first trajectory frame."""
     start = {key: float(obs[key]) for key in first}
     diff = max(abs(first[key] - start[key]) for key in first)
@@ -388,6 +422,8 @@ def _blend(robot, obs: dict, first: dict[str, float], model, data, renderer, pla
         s = 0.5 - 0.5 * float(np.cos(np.pi * float(t)))
         action = {key: start[key] + (first[key] - start[key]) * s for key in first}
         robot.send_action(action)
+        if monitor is not None:
+            monitor.tick(robot, action, robot.get_observation())
         motion.apply_action(model, data, action)
         event = {
             "stage": "servos",
@@ -428,6 +464,7 @@ def _play(
     stall_count = 0
     actual_rows: list[list[float]] = []
     hover_end = next((int(seg["end"]) for seg in segments if seg["name"] == "hover → cerca"), -1)
+    monitor = health.Monitor()
 
     for i, raw_action in enumerate(frames):
         if stop is not None and stop.is_set():
@@ -456,6 +493,7 @@ def _play(
             actual_rows.append([float(obs[n]) for n in names])
         except Exception:
             actual_rows.append([float(action[n]) for n in names])
+        monitor.tick(robot, action, obs)
 
         if seg_name == "abrir → cerrar" and held_grip is None and obs is not None:
             goal_g = float(action["gripper.pos"])
@@ -498,6 +536,7 @@ def _play(
 
         # Stage 2 pre-pick hover snapshot (2 cm above marker) + periodic live camera feed.
         if cam is not None and (i == hover_end or i % 6 == 0):
+            camera_ok = True
             try:
                 if i == hover_end:
                     time.sleep(0.35)
@@ -513,7 +552,8 @@ def _play(
                     print(f"[stage2] hover verificado -> {trial.name}/hover.jpg")
                 event["photo_jpeg"] = see.jpeg_b64(live_bgr)
             except Exception:
-                pass
+                camera_ok = False
+            monitor.camera(camera_ok)
 
         live.publish(event)
         delay = motion.DT - (time.perf_counter() - started)
@@ -544,9 +584,8 @@ def _play_policy(
     """Run the trained BC policy on the real follower with per-step delta clamping."""
     names = [f"{name}.pos" for name in motion.JOINTS]
     n_steps = int(pol_ckpt.get("avg_steps", 393))
-    mx, my = float(layout["marker_xy"][0]), float(layout["marker_xy"][1])
-    yaw_rad = float(np.deg2rad(float(layout["yaw_deg"])))
-    cond = np.array([mx, my, np.sin(yaw_rad), np.cos(yaw_rad)], dtype=np.float32)
+    cond = policy.condition(layout["marker_xy"], layout["yaw_deg"])
+    monitor = health.Monitor()
 
     frames: list[dict[str, float]] = []
     actual_rows: list[list[float]] = []
@@ -561,6 +600,7 @@ def _play_policy(
         obs = robot.get_observation()
         obs_vec = np.array([float(obs[n]) for n in names], dtype=np.float32)
         actual_rows.append(obs_vec.tolist())
+        monitor.tick(robot, {name: float(prev[j]) for j, name in enumerate(names)}, obs)
 
         raw_pred = policy.predict_step(pol_model, pol_ckpt, cond, step, n_steps)
         # Safety clamp: limit per-step angular delta so a noisy prediction never jerks the real arm.
@@ -570,6 +610,7 @@ def _play_policy(
             clamped[j] = float(np.clip(prev[j] + delta, -170.0, 170.0))
         grip_delta = float(np.clip(raw_pred[5] - prev[5], -MAX_POLICY_GRIP_STEP, MAX_POLICY_GRIP_STEP))
         clamped[5] = float(np.clip(prev[5] + grip_delta, 4.0, 100.0))
+        monitor.saturation(bool(np.any(np.abs(raw_pred[:5] - clamped[:5]) > 1e-3)))
         prev = clamped
 
         action = {name: float(clamped[j]) for j, name in enumerate(names)}
@@ -594,10 +635,12 @@ def _play_policy(
         if time.perf_counter() - started < motion.DT * 0.55:
             event["sim_jpeg"] = motion.render_jpeg(renderer, data)
         if cam is not None and step % 6 == 0:
+            camera_ok = True
             try:
                 event["photo_jpeg"] = see.jpeg_b64(cam.read())
             except Exception:
-                pass
+                camera_ok = False
+            monitor.camera(camera_ok)
         live.publish(event)
         delay = motion.DT - (time.perf_counter() - started)
         if delay > 0:
