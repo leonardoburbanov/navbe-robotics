@@ -37,3 +37,9 @@ def test_rejected_trial_is_skipped() -> None:
     folder = _episode(paths.TRIALS / "a", {"marker_xy": [0.2, 0.1], "approved": False}, joints=ACTIONS)
     assert policy._load_trial_episode(folder) is None
     assert policy.list_real_episodes() == (0, 0)
+
+
+def test_failed_synth_episode_is_not_imitated() -> None:
+    folder = _episode(paths.SYNTH / "a", {"marker_pose": {"x": 0.2, "y": 0.1}, "success": False},
+                      obs=ACTIONS, actions=ACTIONS)
+    assert policy._load_synth_or_demo_episode(folder, require_ok=False) is None

@@ -1,0 +1,24 @@
+# Domain randomization levels. Each [low, high] is sampled uniformly once per episode.
+# *_scale multiplies the MJCF value; anything left out stays nominal.
+none: {}
+
+visual: &visual
+  light_x_m: [-0.35, 0.55]
+  light_y_m: [-0.45, 0.45]
+  light_z_m: [2.5, 4.0]
+  ambient: [0.20, 0.42]
+  diffuse: [0.48, 0.78]
+  marker_tint: [-0.10, 0.10]
+
+dynamics: &dynamics
+  friction_scale: [0.7, 1.3]
+  marker_mass_scale: [0.7, 1.4]
+  joint_damping_scale: [0.8, 1.25]
+  actuator_kp_scale: [0.8, 1.2]
+  backlash_deg: [0.0, 1.5]      # play in the STS3215 gear train
+  latency_steps: [0, 3]         # command delay at 30 Hz
+  pose_noise_m: [0.0, 0.006]    # error of the camera homography on the marker position
+  yaw_noise_deg: [0.0, 5.0]
+
+full:
+  <<: [*visual, *dynamics]

@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.165.0",
+    "gymnasium>=1.4.0",
     "lerobot[serial-motors]>=0.7.0",
     "mujoco>=4.0.1",
     "pygame>=2.6.1",

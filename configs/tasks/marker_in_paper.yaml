@@ -1,0 +1,7 @@
+# Pick up the highlighter and leave it fully inside the sheet. Sheet and marker sizes are in the MJCF.
+id: marker_in_paper
+# Where the marker spawns, in polar coordinates around the robot base. Poses on the sheet are rejected.
+spawn:
+  radius_m: [0.15, 0.23]
+  angle_rad: [-0.75, 0.75]
+  yaw_deg: [-90, 90]
