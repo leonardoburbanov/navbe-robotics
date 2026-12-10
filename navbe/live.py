@@ -62,7 +62,7 @@ def start(
 ) -> None:
     """Start FastAPI + uvicorn in a daemon thread. Safe to call once.
 
-    configure receives the app so other modules can add their routes (see so101.serve).
+    configure receives the app so other modules can add their routes (see navbe.serve).
 
     Binds the port on this thread first, so a busy 8765 stops the program
     before the robot is touched.
@@ -78,7 +78,7 @@ def start(
     except OSError as error:
         sock.close()
         raise SystemExit(
-            f"El puerto {port} ya está en uso. Cierra el otro so101.watch y vuelve a correr."
+            f"El puerto {port} ya está en uso. Cierra el otro navbe.watch y vuelve a correr."
         ) from error
 
     ready = threading.Event()

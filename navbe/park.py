@@ -2,22 +2,12 @@
 
 import time
 
-try:
-    from lerobot.robots.so101_follower import SO101Follower, SO101FollowerConfig
-except ImportError:
-    from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
+from navbe import hw
+from navbe.robots import ACTIVE
 
-PORT = "COM4"
-ROBOT_ID = "follower"
-JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
-REST = {
-    "shoulder_pan": 1.5,
-    "shoulder_lift": -104.0,
-    "elbow_flex": 96.8,
-    "wrist_flex": 73.1,
-    "wrist_roll": 0.4,
-    "gripper": 42.8,
-}
+PORT = ACTIVE.follower.port
+JOINTS = ACTIVE.joints
+REST = ACTIVE.rest
 DT = 1.0 / 30.0
 MAX_STEP = 1.0
 
@@ -38,7 +28,7 @@ def require_serial(*ports: str) -> None:
     names = ", ".join(missing)
     raise SystemExit(
         f"No está el puerto {names}. Puertos serie conectados: {seen}. "
-        "Enchufa el USB del CH343 (follower COM4, leader COM3) y vuelve a correr."
+        f"Enchufa el USB del CH343 (follower {ACTIVE.follower.port}, leader {ACTIVE.leader.port}) y vuelve a correr."
     )
 
 
@@ -58,9 +48,7 @@ def _step(pose: dict[str, float]) -> bool:
 def main() -> None:
     """Go to rest, wait until the arm is held, then turn the servos off."""
     require_serial(PORT)
-    robot = SO101Follower(
-        SO101FollowerConfig(port=PORT, id=ROBOT_ID, disable_torque_on_disconnect=False)
-    )
+    robot = hw.make_follower()
     robot.bus.connect()
     released = False
     try:

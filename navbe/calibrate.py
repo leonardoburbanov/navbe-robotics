@@ -6,7 +6,7 @@ probe points on the table with W/S and click the physical tip, then fit the came
 
 Every interaction goes through an Operator, so the same steps run from the console or the panel.
 Tips are saved after the manual pass, so you can rerun only the clicks:
-  uv run python -m so101.calibrate --clicks
+  uv run python -m navbe.calibrate --clicks
 """
 
 from __future__ import annotations
@@ -19,20 +19,15 @@ import cv2
 import mujoco
 import numpy as np
 
-from so101 import motion
-from so101 import park
-from so101 import paths
-from so101 import see
-from so101 import table
-from so101.operator import Cancelled, ConsoleOperator, Operator
+from navbe import hw
+from navbe import motion
+from navbe import park
+from navbe import paths
+from navbe import see
+from navbe import table
+from navbe.operator import Cancelled, ConsoleOperator, Operator
 
-try:
-    from lerobot.robots.so101_follower import SO101Follower, SO101FollowerConfig
-except ImportError:
-    from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
-
-PORT = "COM4"
-ROBOT_ID = "follower"
+PORT = park.PORT
 SERVO_P = 24
 JOINTS = motion.JOINTS
 # Robot-frame XY of the four probe points. They must sit inside the overhead view.
@@ -59,9 +54,7 @@ def record_tips(op: Operator) -> np.ndarray:
     """Free the follower, save four tip poses, and grab one overhead photo."""
     park.require_serial(PORT)
     model, data = motion.load()
-    robot = SO101Follower(
-        SO101FollowerConfig(port=PORT, id=ROBOT_ID, disable_torque_on_disconnect=False)
-    )
+    robot = hw.make_follower()
     robot.bus.connect()
     tips: list[np.ndarray] = []
     joints: list[list[float]] = []
@@ -206,14 +199,7 @@ def calibrate_hover(op: Operator | None = None) -> None:
     model, data = motion.load()
     rest = {f"{name}.pos": float(park.REST[name]) for name in JOINTS}
     cam = see.open_cam()
-    robot = SO101Follower(
-        SO101FollowerConfig(
-            port=PORT,
-            id=ROBOT_ID,
-            disable_torque_on_disconnect=False,
-            position_p_coefficient=SERVO_P,
-        )
-    )
+    robot = hw.make_follower(position_p_coefficient=SERVO_P)
     robot.connect()
     try:
         # Arm parked = out of the overhead view, so the sheet corners are clicked on a clean photo.
@@ -275,14 +261,7 @@ def calibrate_touch_z(op: Operator | None = None) -> None:
     roll = np.deg2rad(-125.0)
     closed = motion._hold_qpos(model)
 
-    robot = SO101Follower(
-        SO101FollowerConfig(
-            port=PORT,
-            id=ROBOT_ID,
-            disable_torque_on_disconnect=False,
-            position_p_coefficient=SERVO_P,
-        )
-    )
+    robot = hw.make_follower(position_p_coefficient=SERVO_P)
     robot.connect()
     try:
         print("Jog Z con torque activo: 's' baja 2 mm | 'w' sube 2 mm | Enter guarda | 'q' cancela")
@@ -324,9 +303,7 @@ def calibrate_zero_pose(op: Operator | None = None) -> None:
     """Record per-joint offsets between the physical CAD zero pose and LeRobot degrees."""
     op = op or ConsoleOperator()
     park.require_serial(PORT)
-    robot = SO101Follower(
-        SO101FollowerConfig(port=PORT, id=ROBOT_ID, disable_torque_on_disconnect=False)
-    )
+    robot = hw.make_follower()
     robot.bus.connect()
     try:
         op.pause(

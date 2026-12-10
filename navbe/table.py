@@ -8,13 +8,13 @@ import cv2
 import mujoco
 import numpy as np
 
-from so101 import paths
+from navbe import paths
 
 
 def load_calib(path: Path = paths.CALIB) -> np.lib.npyio.NpzFile:
-    """Load the table homography from so101.calibrate."""
+    """Load the table homography from navbe.calibrate."""
     if not path.is_file():
-        raise FileNotFoundError(f"falta {path}. Corre uv run python -m so101.calibrate")
+        raise FileNotFoundError(f"falta {path}. Corre uv run python -m navbe.calibrate")
     return np.load(path)
 
 
@@ -224,7 +224,7 @@ def _warn_quad(corners: np.ndarray) -> None:
     cm = " ".join(f"{edge * 100:.1f}" for edge in (near, right, far, left))
     print(
         f"[aviso] la hoja calibrada no es un rectangulo ({cm} cm, cerca derecha lejos izquierda). "
-        "Vuelve a tocar las 4 esquinas: uv run python -m so101.calibrate"
+        "Vuelve a tocar las 4 esquinas: uv run python -m navbe.calibrate"
     )
 
 

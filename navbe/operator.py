@@ -10,7 +10,7 @@ from typing import Protocol
 import numpy as np
 import pygame
 
-from so101 import see
+from navbe import see
 
 
 class Cancelled(Exception):

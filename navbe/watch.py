@@ -13,16 +13,16 @@ from typing import Literal
 import cv2
 import numpy as np
 
-from so101 import live
-from so101 import motion
-from so101 import park
-from so101 import paths
-from so101 import policy
-from so101 import see
-from so101 import table
+from navbe import hw
+from navbe import live
+from navbe import motion
+from navbe import park
+from navbe import paths
+from navbe import policy
+from navbe import see
+from navbe import table
 
-PORT = "COM4"
-ROBOT_ID = "follower"
+PORT = park.PORT
 SERVO_ACCEL = 80
 POLL_SECONDS = 3.0
 MAX_POLICY_STEP_DEG = 8.0
@@ -65,22 +65,11 @@ def main(stop: threading.Event | None = None, mode: Literal["ik", "policy"] = "i
     if not os.environ.get("OPENROUTER_API_KEY"):
         raise SystemExit("Falta OPENROUTER_API_KEY en .env.")
     park.require_serial(PORT)
-    try:
-        from lerobot.robots.so101_follower import SO101Follower, SO101FollowerConfig
-    except ImportError:
-        from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 
     model, data = motion.load()
     renderer = motion.make_renderer(model)
     cam = see.open_cam()
-    robot = SO101Follower(
-        SO101FollowerConfig(
-            port=PORT,
-            id=ROBOT_ID,
-            disable_torque_on_disconnect=False,
-            position_p_coefficient=24,
-        )
-    )
+    robot = hw.make_follower(position_p_coefficient=24)
     robot.connect()
     _smooth_servos(robot)
     try:

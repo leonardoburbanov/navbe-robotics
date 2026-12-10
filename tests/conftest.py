@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from so101 import motion, paths
+from navbe import motion, paths
 
 
 @pytest.fixture(autouse=True)

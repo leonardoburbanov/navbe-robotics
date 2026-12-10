@@ -2,8 +2,10 @@
 
 from pathlib import Path
 
+from navbe.robots import ACTIVE
+
 ROOT = Path(__file__).resolve().parent.parent
-SCENE = ROOT / "Simulation" / "SO101" / "scene.xml"
+SCENE = ROOT / ACTIVE.mjcf
 DATA = ROOT / "data"
 CALIB = DATA / "table_calib.npz"
 TIPS = DATA / "table_tips.npz"

@@ -9,11 +9,12 @@ import cv2
 import mujoco
 import numpy as np
 
-from so101 import park
-from so101 import paths
+from navbe import park
+from navbe import paths
+from navbe.robots import ACTIVE
 
-ARM = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex"]
-JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+ARM = ACTIVE.ik_joints
+JOINTS = ACTIVE.joints
 GRIP = "gripper"
 LAM = 0.05
 DT = 1.0 / 30.0
