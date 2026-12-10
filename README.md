@@ -76,18 +76,43 @@ flowchart LR
 
 - **Simulation:** `navbe.env.NavbeEnv` is a Gymnasium environment, reproducible from a seed. `configs/randomization.yaml` defines the levels `none`, `visual`, `dynamics` (friction, mass, damping, actuator gain, backlash, latency, marker pose noise) and `full`.
 - **Synthetic data:** `navbe.synth` runs 4 environments with a scripted expert (`navbe.expert`) that aims the finger pads at the marker. Each episode records its seed, randomization level and whether the marker ended inside the sheet; training only imitates the successful ones.
-- **Expert success rate** (60 seeds per level): `none` 83 %, `visual` 85 %, `dynamics` 68 %, `full` 73 %.
+- **Expert success rate** (200 seeds per level): `none` 79 %, `visual` 82 %, `dynamics` 74 %, `full` 68 %.
 - **Data:** synthetic episodes, leader demos and Arena trials go into one LeRobotDataset v3 in `data/dataset/`. Broken recordings (NaN, jumps, impossible angles, too short) are rejected. Training imitates episodes that succeeded, or that you approved. Import older recordings once with `uv run python -m navbe.migrate`.
-- **Policy:** `navbe.policy` trains an MLP (11 -> 128 -> 128 -> 6) with MSE on normalized data. Input: the 6 joint positions, the marker pose (x, y, sin yaw, cos yaw), and normalized episode time. Output: the 6 joint targets.
-- **Evaluation:** the trained policy runs closed-loop in MuJoCo without the IK planner, and success is checked with the same `table.covered()` gate.
+- **Policy:** `navbe.policy` trains an MLP (5 -> 256 -> 256 -> 256 -> 6) with MSE on normalized data. Input: the marker pose (x, y, sin yaw, cos yaw) and normalized episode time. Output: the 6 joint targets.
+- **Evaluation:** the trained policy drives MuJoCo without the IK planner, and success is checked with the same `table.covered()` gate. Experiments report the success rate over many new scenes with a 95 % confidence interval.
+- **Runs:** every training saves `runs/<id>/` with its checkpoint and a `manifest.json` (configuration, git commit, library versions, data hash, results).
 - **Train tab:** the panel shows the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout.
+
+## Experiments
+
+An experiment is a YAML file: it generates data, trains, evaluates and records a run.
+
+```powershell
+uv run python -m navbe run configs/experiments/so101_bc.yaml
+```
+
+The same file gives the same data and results on the same machine. Result of `so101_bc` (200 expert episodes without randomization, 161 successful; 100 new scenes per level):
+
+| Tested in | Success | 95 % CI |
+|---|---|---|
+| Same conditions as training (`none`) | 81 % | 72 to 87 % |
+| Everything randomized (`full`) | 72 % | 63 to 80 % |
+
+`so101_bc_smoke.yaml` runs the whole pipeline in half a minute.
+
+### Why the first policy never worked
+
+It scored 0 of 10 with a very low training loss, for two reasons:
+
+1. **The expert was inconsistent.** The marker looks the same turned 180 degrees, and the expert used either wrist angle for similar scenes. The network learned the average of both (56 degrees of wrist error on new scenes, 0.2 after the fix).
+2. **The joint positions were an input.** The next command is almost the current position, so the network learned to copy it and the arm barely moved.
 
 ## Limitations
 
 - The policy is trained and evaluated only in simulation.
 - The policy gets the marker pose from the simulator (privileged state). On the real arm it would come from the homography, with its calibration error.
-- Randomization is visual (lighting, tint). The current policy uses state, not pixels, so dynamics randomization (mass, friction, servo gains) and pose noise would matter more for it.
-- Normalized time is a policy input, so the policy behaves more like a conditioned trajectory than a reactive controller.
+- The policy uses state, not pixels, so visual randomization does not affect it.
+- The policy does not see the joint positions: it is a trajectory conditioned on the marker pose and cannot correct itself mid-motion.
 - In simulation, the gripper's lower limit is extended during `mj_step` so the jaw can pinch the 19 mm barrel. This is a known modeling gap.
 - Servo gains, mass, and friction are not identified against the real arm yet.
 - The homography assumes a flat plane, so objects with height carry parallax error.
@@ -185,6 +210,7 @@ uv run python -m navbe.watch --demo
 | `uv run python -m navbe.teach` | Leader-follower teleop; save the grasp pose on stop |
 | `uv run python -m navbe.watch` | Full live cycle (camera + LLM + motion + WebSocket) |
 | `uv run python -m navbe.watch --demo` | Replay the latest saved trajectory without hardware |
+| `uv run python -m navbe run <experiment.yaml>` | Generate data, train, evaluate and record a run |
 | `uv run python -m navbe.migrate` | Import recordings from `data/synth`, `data/demos` and `data/trials` into the dataset |
 | `uv run python -m navbe.park` | Move the follower to the rest pose and release torque |
 
@@ -196,11 +222,12 @@ Synthetic generation and policy training and evaluation run from the panel's Tra
 
 ```text
 navbe-robotics/
-├── configs/robots/    # one YAML per robot: joints, rest pose, model files, ports
+├── configs/           # robots, tasks, randomization levels, experiments
 ├── navbe/
 │   ├── calibrate.py   # homography, table plane, zero pose, touch-down
 │   ├── dataset.py     # the one episode store (LeRobotDataset v3) and its validation
 │   ├── env.py         # Gymnasium environment, reproducible from a seed
+│   ├── experiments.py # YAML experiment: data, training, evaluation with intervals
 │   ├── expert.py      # scripted pick-and-place that generates sim demonstrations
 │   ├── hw.py          # the one place that builds the follower and leader
 │   ├── migrate.py     # imports recordings made before dataset.py
@@ -209,9 +236,10 @@ navbe-robotics/
 │   ├── operator.py    # calibration input from the console or the panel
 │   ├── park.py        # rest pose and torque release
 │   ├── paths.py
-│   ├── policy.py      # behavior-cloning MLP: train and closed-loop eval
+│   ├── policy.py      # behavior-cloning MLP: train and sim eval
 │   ├── randomize.py   # domain randomization from configs/randomization.yaml
 │   ├── robots.py      # loads and validates configs/robots
+│   ├── runs.py        # run folders and their manifest
 │   ├── see.py         # camera and LLM task selection
 │   ├── serve.py       # control panel jobs
 │   ├── synth.py       # parallel synthetic episodes
@@ -223,7 +251,8 @@ navbe-robotics/
 ├── web/src/
 │   ├── views/         # Calibrate, Journey, Monitor, Vision, Train, Settings
 │   └── components/    # So101Viewer (Three.js + URDF), Map, Joints, StageMath, ...
-└── data/              # gitignored: calibration, grasp pose, trials, synth, policy
+├── runs/              # gitignored: one folder per training run
+└── data/              # gitignored: calibration, grasp pose, trials, dataset, policy
 ```
 
 ---
