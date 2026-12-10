@@ -89,6 +89,13 @@ def load_checkpoint(path: Path | None = None) -> tuple[nn.Sequential, dict[str, 
     return model, ckpt
 
 
+def condition(marker_xy: list[float], yaw_deg: float) -> np.ndarray:
+    """The marker pose as the policy expects it: x, y, sin(yaw), cos(yaw)."""
+    # The marker looks the same turned 180 degrees; training only saw -90..90.
+    yaw = np.deg2rad((yaw_deg + 90.0) % 180.0 - 90.0)
+    return np.array([marker_xy[0], marker_xy[1], np.sin(yaw), np.cos(yaw)], dtype=np.float32)
+
+
 def predict_step(
     model: nn.Sequential,
     ckpt: dict[str, Any],

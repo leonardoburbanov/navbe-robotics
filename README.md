@@ -83,6 +83,22 @@ flowchart LR
 - **Runs:** every training saves `runs/<id>/` with its checkpoint and a `manifest.json` (configuration, git commit, library versions, data hash, results).
 - **Train tab:** the panel shows the 2x2 live scenes, XY dataset coverage, the loss curve, and the evaluation rollout.
 
+## Failure Detection
+
+**Before a job starts** the server checks what it needs (arm ports, camera, calibration, API key, a compatible policy) and refuses with the reason. `GET /health/preflight?job=monitor` runs the same checks on demand.
+
+**While the arm moves**, it stops, goes slowly to rest and reports why when:
+
+| Failure | Trigger |
+|---|---|
+| Stalled or colliding | a joint more than 30° behind its command for 0.2 s (normal runs peak at 26°) |
+| Overheating | a servo at 65 °C |
+| Servos silent | 5 failed position reads in a row |
+| Camera lost | 3 failed frames in a row |
+| Erratic policy | commands clipped by the speed limit for a full second |
+
+The policy also refuses to move when the marker is far from every position it trained on. These monitors cover the Arena cycle, not leader teleoperation, where a person is in control.
+
 ## Experiments
 
 An experiment is a YAML file: it generates data, trains, evaluates and records a run.
@@ -224,13 +240,16 @@ Synthetic generation and policy training and evaluation run from the panel's Tra
 navbe-robotics/
 ├── configs/           # robots, tasks, randomization levels, experiments
 ├── navbe/
+│   ├── api/           # panel routes: system, hardware, learning
 │   ├── calibrate.py   # homography, table plane, zero pose, touch-down
 │   ├── dataset.py     # the one episode store (LeRobotDataset v3) and its validation
 │   ├── env.py         # Gymnasium environment, reproducible from a seed
 │   ├── experiments.py # YAML experiment: data, training, evaluation with intervals
 │   ├── expert.py      # scripted pick-and-place that generates sim demonstrations
+│   ├── health.py      # preflight checks and in-motion monitors
 │   ├── hw.py          # the one place that builds the follower and leader
 │   ├── migrate.py     # imports recordings made before dataset.py
+│   ├── jobs.py        # one job at a time, with ids and history
 │   ├── live.py        # FastAPI + WebSocket state bus
 │   ├── motion.py      # MuJoCo load, IK, joint tracks, render
 │   ├── operator.py    # calibration input from the console or the panel
@@ -241,7 +260,7 @@ navbe-robotics/
 │   ├── robots.py      # loads and validates configs/robots
 │   ├── runs.py        # run folders and their manifest
 │   ├── see.py         # camera and LLM task selection
-│   ├── serve.py       # control panel jobs
+│   ├── serve.py       # control panel server
 │   ├── synth.py       # parallel synthetic episodes
 │   ├── table.py       # table map, marker detection, inside/outside gate
 │   ├── task.py        # where episodes start and what counts as success
