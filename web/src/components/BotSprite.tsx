@@ -62,7 +62,7 @@ function FriendlyEye({
   );
 }
 
-/** Friendly Reachy-Mini-inspired companion robot sprite for Navbe Robots alerts and onboarding. */
+/** Friendly Reachy-Mini-inspired companion robot sprite for Navbe Robotics alerts and onboarding. */
 export function BotSprite({
   tint = "#7ec3e6",
   mood = "neutral",

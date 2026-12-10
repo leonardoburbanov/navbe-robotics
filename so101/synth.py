@@ -256,9 +256,15 @@ def dataset_summary() -> dict:
         except Exception:
             policy_info = None
 
+    from so101 import policy as policy_mod
+
+    real_episodes, real_frames = policy_mod.list_real_episodes()
+
     return {
         "episodes": episodes,
         "frames": frames,
+        "real_episodes": real_episodes,
+        "real_frames": real_frames,
         "poses": poses,
         "policy": policy_info,
     }

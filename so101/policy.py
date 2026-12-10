@@ -1,11 +1,12 @@
-"""Behavior Cloning MLP policy trained on data/synth/ and evaluated closed-loop in MuJoCo."""
+"""Behavior Cloning MLP policy trained on synthetic and/or real episodes and evaluated closed-loop."""
 
 from __future__ import annotations
 
 import json
 import threading
 import time
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 import mujoco
 import numpy as np
@@ -13,6 +14,8 @@ import torch
 from torch import nn
 
 from so101 import live, motion, park, paths, synth, table
+
+DataSource = Literal["synth", "real", "hybrid"]
 
 MIN_EPISODES = 3
 EPOCHS = 120
@@ -32,92 +35,224 @@ def _build_mlp() -> nn.Sequential:
     )
 
 
-def _load_dataset() -> tuple[np.ndarray, np.ndarray, int, int]:
-    """Load all saved synthetic episodes from data/synth/ into (X, Y) arrays."""
-    xs: list[np.ndarray] = []
-    ys: list[np.ndarray] = []
-    lengths: list[int] = []
+def _pack_episode(
+    obs: np.ndarray, actions: np.ndarray, mx: float, my: float, yaw_deg: float
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Build (X, Y) matrices for one episode."""
+    n = len(actions)
+    if n < 2 or len(obs) != n:
+        return None
+    yaw_rad = float(np.deg2rad(yaw_deg))
+    t_norm = np.linspace(0.0, 1.0, n, dtype=np.float32).reshape(-1, 1)
+    cond = np.tile(np.array([mx, my, np.sin(yaw_rad), np.cos(yaw_rad)], dtype=np.float32), (n, 1))
+    return np.hstack([obs.astype(np.float32), cond, t_norm]), actions.astype(np.float32)
 
-    if paths.SYNTH.is_dir():
+
+def _load_synth_or_demo_episode(folder: Path, require_ok: bool) -> tuple[np.ndarray, np.ndarray] | None:
+    """Load one episode from data/synth/ or data/demos/."""
+    meta_file = folder / "meta.json"
+    npz_file = folder / "joints.npz"
+    if not (folder.is_dir() and meta_file.is_file() and npz_file.is_file()):
+        return None
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        if require_ok and meta.get("approved") is False:
+            return None
+        if require_ok and meta.get("covered") is False and meta.get("approved") is not True:
+            return None
+        pose = meta.get("marker_pose") or {}
+        mx = float(pose["x"])
+        my = float(pose["y"])
+        yaw_deg = float(pose.get("yaw_deg", 0.0))
+        data = np.load(npz_file)
+        actions = np.asarray(data["actions"] if "actions" in data else data["joints"], dtype=np.float32)
+        if "obs" in data and len(data["obs"]) == len(actions):
+            obs = np.asarray(data["obs"], dtype=np.float32)
+        else:
+            obs = np.vstack([actions[:1], actions[:-1]]).astype(np.float32)
+        return _pack_episode(obs, actions, mx, my, yaw_deg)
+    except Exception:
+        return None
+
+
+def _is_trial_usable(meta: dict[str, Any]) -> bool:
+    """Return True when a real Arena trial is approved or verified successful."""
+    if meta.get("approved") is True:
+        return True
+    if meta.get("approved") is False:
+        return False
+    outcome = meta.get("outcome") or {}
+    if outcome.get("succeeded") is True or outcome.get("covered") is True:
+        return True
+    diag = outcome.get("diagnosis") or {}
+    return diag.get("succeeded") is True
+
+
+def _load_trial_episode(folder: Path) -> tuple[np.ndarray, np.ndarray] | None:
+    """Load one approved/successful real Arena episode from data/trials/."""
+    meta_file = folder / "meta.json"
+    npz_file = folder / "joints.npz"
+    if not (folder.is_dir() and meta_file.is_file() and npz_file.is_file()):
+        return None
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        if not _is_trial_usable(meta):
+            return None
+        marker_xy = meta.get("marker_xy")
+        if not marker_xy or len(marker_xy) < 2:
+            return None
+        mx, my = float(marker_xy[0]), float(marker_xy[1])
+        yaw_deg = float(meta.get("yaw_deg", 0.0))
+        actions = np.asarray(np.load(npz_file)["joints"], dtype=np.float32)
+        actual_file = folder / "actual_joints.npz"
+        if actual_file.is_file():
+            actual = np.asarray(np.load(actual_file)["joints"], dtype=np.float32)
+            obs = actual if len(actual) == len(actions) else np.vstack([actions[:1], actions[:-1]])
+        else:
+            obs = np.vstack([actions[:1], actions[:-1]])
+        return _pack_episode(obs, actions, mx, my, yaw_deg)
+    except Exception:
+        return None
+
+
+def list_real_episodes() -> tuple[int, int]:
+    """Return (episode_count, frame_count) of usable real episodes in data/demos/ and data/trials/."""
+    episodes = 0
+    frames = 0
+    if paths.DEMOS.is_dir():
+        for folder in sorted(paths.DEMOS.iterdir()):
+            ep = _load_synth_or_demo_episode(folder, require_ok=True)
+            if ep is not None:
+                episodes += 1
+                frames += len(ep[1])
+    if paths.TRIALS.is_dir():
+        for folder in sorted(paths.TRIALS.iterdir()):
+            ep = _load_trial_episode(folder)
+            if ep is not None:
+                episodes += 1
+                frames += len(ep[1])
+    return episodes, frames
+
+
+def _load_episodes(source: DataSource) -> tuple[list[tuple[np.ndarray, np.ndarray]], int, int]:
+    """Load episodes according to source ('synth', 'real', or 'hybrid')."""
+    episodes: list[tuple[np.ndarray, np.ndarray]] = []
+    synth_count = 0
+    real_count = 0
+
+    if source in ("synth", "hybrid") and paths.SYNTH.is_dir():
         for folder in sorted(paths.SYNTH.iterdir()):
-            meta_file = folder / "meta.json"
-            npz_file = folder / "joints.npz"
-            if not (folder.is_dir() and meta_file.is_file() and npz_file.is_file()):
-                continue
-            try:
-                meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                pose = meta.get("marker_pose") or {}
-                mx = float(pose["x"])
-                my = float(pose["y"])
-                yaw_rad = float(np.deg2rad(float(pose.get("yaw_deg", 0.0))))
-                data = np.load(npz_file)
-                actions = np.asarray(
-                    data["actions"] if "actions" in data else data["joints"], dtype=np.float32
-                )
-                if "obs" in data and len(data["obs"]) == len(actions):
-                    obs = np.asarray(data["obs"], dtype=np.float32)
-                else:
-                    # Fallback for legacy episodes saved before obs_joints was logged.
-                    obs = np.vstack([actions[:1], actions[:-1]]).astype(np.float32)
-            except Exception:
-                continue
+            ep = _load_synth_or_demo_episode(folder, require_ok=False)
+            if ep is not None:
+                episodes.append(ep)
+                synth_count += 1
 
-            n = len(actions)
-            if n < 2:
-                continue
-            t_norm = np.linspace(0.0, 1.0, n, dtype=np.float32).reshape(-1, 1)
-            cond = np.tile(
-                np.array([mx, my, np.sin(yaw_rad), np.cos(yaw_rad)], dtype=np.float32),
-                (n, 1),
-            )
-            xs.append(np.hstack([obs, cond, t_norm]))
-            ys.append(actions)
-            lengths.append(n)
+    if source in ("real", "hybrid"):
+        if paths.DEMOS.is_dir():
+            for folder in sorted(paths.DEMOS.iterdir()):
+                ep = _load_synth_or_demo_episode(folder, require_ok=True)
+                if ep is not None:
+                    episodes.append(ep)
+                    real_count += 1
+        if paths.TRIALS.is_dir():
+            for folder in sorted(paths.TRIALS.iterdir()):
+                ep = _load_trial_episode(folder)
+                if ep is not None:
+                    episodes.append(ep)
+                    real_count += 1
 
-    if len(lengths) < MIN_EPISODES:
+    if len(episodes) < MIN_EPISODES:
         raise RuntimeError(
-            f"Se necesitan al menos {MIN_EPISODES} episodios exitosos en data/synth/ (hay {len(lengths)})."
+            f"Se necesitan al menos {MIN_EPISODES} episodios para '{source}' (hay {len(episodes)})."
         )
-    return (
-        np.vstack(xs).astype(np.float32),
-        np.vstack(ys).astype(np.float32),
-        len(lengths),
-        int(round(float(np.mean(lengths)))),
-    )
+    return episodes, synth_count, real_count
 
 
-def train(stop: threading.Event | None = None) -> dict[str, Any]:
-    """Train a Behavior Cloning MLP on data/synth/ and stream loss updates to so101.live."""
+def load_checkpoint() -> tuple[nn.Sequential, dict[str, Any]]:
+    """Load the saved BC policy checkpoint for inference in MuJoCo or Arena."""
+    if not paths.POLICY.is_file():
+        raise RuntimeError("Aún no hay política entrenada. Pulsa 'Entrenar política' primero.")
+    ckpt = torch.load(paths.POLICY, map_location="cpu", weights_only=False)
+    model = _build_mlp()
+    model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+    return model, ckpt
+
+
+def predict_step(
+    model: nn.Sequential,
+    ckpt: dict[str, Any],
+    obs: np.ndarray,
+    cond: np.ndarray,
+    step: int,
+    n_steps: int,
+) -> np.ndarray:
+    """Run one normalized forward pass and return 6 joint targets in follower units."""
+    x_mean = np.asarray(ckpt["x_mean"], dtype=np.float32)
+    x_std = np.asarray(ckpt["x_std"], dtype=np.float32)
+    y_mean = np.asarray(ckpt["y_mean"], dtype=np.float32)
+    y_std = np.asarray(ckpt["y_std"], dtype=np.float32)
+    t_norm = np.array([min(1.0, step / max(1, n_steps - 1))], dtype=np.float32)
+    feat = (np.concatenate([obs.astype(np.float32), cond.astype(np.float32), t_norm]) - x_mean) / x_std
+    with torch.no_grad():
+        pred_norm = model(torch.from_numpy(feat).unsqueeze(0)).squeeze(0).numpy()
+    return (pred_norm * y_std + y_mean).astype(np.float32)
+
+
+def train(stop: threading.Event | None = None, source: DataSource = "synth") -> dict[str, Any]:
+    """Train a Behavior Cloning MLP with an 80/20 episode train/val split."""
     stop = stop or threading.Event()
-    X, Y, n_episodes, avg_steps = _load_dataset()
+    episodes, synth_count, real_count = _load_episodes(source)
+    n_episodes = len(episodes)
+    avg_steps = int(round(float(np.mean([len(ep[1]) for ep in episodes]))))
+
+    rng = np.random.default_rng(42)
+    order = rng.permutation(n_episodes)
+    n_val = max(1, int(round(n_episodes * 0.2)))
+    val_idx = order[:n_val]
+    train_idx = order[n_val:]
+
+    X_train = np.vstack([episodes[i][0] for i in train_idx]).astype(np.float32)
+    Y_train = np.vstack([episodes[i][1] for i in train_idx]).astype(np.float32)
+    X_val = np.vstack([episodes[i][0] for i in val_idx]).astype(np.float32)
+    Y_val = np.vstack([episodes[i][1] for i in val_idx]).astype(np.float32)
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     device_name = "CUDA" if device.type == "cuda" else "CPU"
 
-    x_mean = X.mean(axis=0)
-    x_std = np.maximum(X.std(axis=0), 1e-5)
-    y_mean = Y.mean(axis=0)
-    y_std = np.maximum(Y.std(axis=0), 1e-5)
+    x_mean = X_train.mean(axis=0)
+    x_std = np.maximum(X_train.std(axis=0), 1e-5)
+    y_mean = Y_train.mean(axis=0)
+    y_std = np.maximum(Y_train.std(axis=0), 1e-5)
 
-    x_t = torch.from_numpy((X - x_mean) / x_std).to(device)
-    y_t = torch.from_numpy((Y - y_mean) / y_std).to(device)
+    x_t = torch.from_numpy((X_train - x_mean) / x_std).to(device)
+    y_t = torch.from_numpy((Y_train - y_mean) / y_std).to(device)
+    xv_t = torch.from_numpy((X_val - x_mean) / x_std).to(device)
+    yv_t = torch.from_numpy((Y_val - y_mean) / y_std).to(device)
 
     model = _build_mlp().to(device)
     opt = torch.optim.Adam(model.parameters(), lr=LR)
     loss_fn = nn.MSELoss()
 
-    n_samples = len(x_t)
+    n_samples = len(x_t) + len(xv_t)
     loss_history: list[float] = []
+    val_loss_history: list[float] = []
 
     live.publish(
         {
             "policy_train": {
                 "status": "running",
+                "source": source,
                 "epoch": 0,
                 "epochs": EPOCHS,
                 "loss": None,
+                "val_loss": None,
                 "loss_history": [],
+                "val_loss_history": [],
                 "device": device_name,
                 "episodes_used": n_episodes,
+                "synth_episodes": synth_count,
+                "real_episodes": real_count,
                 "frames_used": n_samples,
             }
         }
@@ -126,9 +261,10 @@ def train(stop: threading.Event | None = None) -> dict[str, Any]:
     for epoch in range(1, EPOCHS + 1):
         if stop.is_set():
             break
-        perm = torch.randperm(n_samples, device=device)
+        model.train()
+        perm = torch.randperm(len(x_t), device=device)
         total = 0.0
-        for start in range(0, n_samples, BATCH_SIZE):
+        for start in range(0, len(x_t), BATCH_SIZE):
             idx = perm[start : start + BATCH_SIZE]
             opt.zero_grad()
             pred = model(x_t[idx])
@@ -137,20 +273,29 @@ def train(stop: threading.Event | None = None) -> dict[str, Any]:
             opt.step()
             total += float(loss.item()) * len(idx)
 
-        epoch_loss = round(total / max(1, n_samples), 5)
+        epoch_loss = round(total / max(1, len(x_t)), 5)
+        model.eval()
+        with torch.no_grad():
+            val_loss = round(float(loss_fn(model(xv_t), yv_t).item()), 5)
         loss_history.append(epoch_loss)
+        val_loss_history.append(val_loss)
 
         if epoch == 1 or epoch % 4 == 0 or epoch == EPOCHS:
             live.publish(
                 {
                     "policy_train": {
                         "status": "running",
+                        "source": source,
                         "epoch": epoch,
                         "epochs": EPOCHS,
                         "loss": epoch_loss,
+                        "val_loss": val_loss,
                         "loss_history": loss_history,
+                        "val_loss_history": val_loss_history,
                         "device": device_name,
                         "episodes_used": n_episodes,
+                        "synth_episodes": synth_count,
+                        "real_episodes": real_count,
                         "frames_used": n_samples,
                     }
                 }
@@ -165,15 +310,21 @@ def train(stop: threading.Event | None = None) -> dict[str, Any]:
             "y_mean": y_mean,
             "y_std": y_std,
             "avg_steps": avg_steps,
+            "source": source,
         },
         paths.POLICY,
     )
     meta = {
+        "source": source,
         "episodes_used": n_episodes,
+        "synth_episodes": synth_count,
+        "real_episodes": real_count,
         "frames_used": n_samples,
         "epochs": len(loss_history),
         "final_loss": loss_history[-1] if loss_history else 0.0,
+        "final_val_loss": val_loss_history[-1] if val_loss_history else 0.0,
         "loss_history": loss_history,
+        "val_loss_history": val_loss_history,
         "device": device_name,
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -183,12 +334,17 @@ def train(stop: threading.Event | None = None) -> dict[str, Any]:
         {
             "policy_train": {
                 "status": "done",
+                "source": source,
                 "epoch": len(loss_history),
                 "epochs": EPOCHS,
                 "loss": meta["final_loss"],
+                "val_loss": meta["final_val_loss"],
                 "loss_history": loss_history,
+                "val_loss_history": val_loss_history,
                 "device": device_name,
                 "episodes_used": n_episodes,
+                "synth_episodes": synth_count,
+                "real_episodes": real_count,
                 "frames_used": n_samples,
             }
         }
@@ -199,18 +355,7 @@ def train(stop: threading.Event | None = None) -> dict[str, Any]:
 def evaluate(stop: threading.Event | None = None) -> dict[str, Any]:
     """Run the trained neural policy closed-loop in MuJoCo (no IK planner) and stream frames."""
     stop = stop or threading.Event()
-    if not paths.POLICY.is_file():
-        raise RuntimeError("Aún no hay política entrenada. Pulsa 'Entrenar política' primero.")
-
-    ckpt = torch.load(paths.POLICY, map_location="cpu", weights_only=False)
-    model = _build_mlp()
-    model.load_state_dict(ckpt["state_dict"])
-    model.eval()
-
-    x_mean = np.asarray(ckpt["x_mean"], dtype=np.float32)
-    x_std = np.asarray(ckpt["x_std"], dtype=np.float32)
-    y_mean = np.asarray(ckpt["y_mean"], dtype=np.float32)
-    y_std = np.asarray(ckpt["y_std"], dtype=np.float32)
+    model, ckpt = load_checkpoint()
     n_steps = int(ckpt.get("avg_steps", 393))
 
     env = synth._make_env(0, int(time.time()) & 0xFFFF)
@@ -245,11 +390,7 @@ def evaluate(stop: threading.Event | None = None) -> dict[str, Any]:
             if stop.is_set():
                 break
             obs = np.asarray(synth.read_obs(env, offsets), dtype=np.float32)
-            t_norm = np.array([step / max(1, n_steps - 1)], dtype=np.float32)
-            feat = (np.concatenate([obs, cond, t_norm]) - x_mean) / x_std
-            with torch.no_grad():
-                pred_norm = model(torch.from_numpy(feat).unsqueeze(0)).squeeze(0).numpy()
-            pred = pred_norm * y_std + y_mean
+            pred = predict_step(model, ckpt, obs, cond, step, n_steps)
 
             for j, (name, act_id) in enumerate(zip(motion.JOINTS[:-1], env.act_ids[:-1])):
                 env.data.ctrl[act_id] = np.deg2rad(float(pred[j]) + offsets[name])

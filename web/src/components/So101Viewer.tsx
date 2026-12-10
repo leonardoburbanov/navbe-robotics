@@ -198,7 +198,7 @@ export function So101Viewer({
 
       <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-2 rounded-md border border-border bg-card/85 px-2.5 py-1 font-mono text-[11px] text-soft backdrop-blur-sm">
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-cyan" />
-        <span>3D · LeRobot SO-101</span>
+        <span>3D · SO-101</span>
       </div>
 
       {photo ? (

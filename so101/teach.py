@@ -13,8 +13,9 @@ except ImportError:
 from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
 
 import cv2
+import numpy as np
 
-from so101 import live, park, paths, see
+from so101 import live, motion, park, paths, see, table
 
 LEADER_PORT = "COM3"
 LEADER_ID = "my_awesome_leader_arm"
@@ -75,6 +76,157 @@ def teach(stop: threading.Event, save_pose: bool = True) -> dict[str, float]:
             follower.disconnect()
         if leader.is_connected:
             leader.disconnect()
+
+
+def record_demo(stop: threading.Event) -> dict:
+    """Record a full leader-follower demonstration into data/demos/<timestamp>/ for BC training."""
+    park.require_serial(LEADER_PORT, FOLLOWER_PORT)
+    leader = SO101Leader(SO101LeaderConfig(port=LEADER_PORT, id=LEADER_ID))
+    follower = SO101Follower(
+        SO101FollowerConfig(port=FOLLOWER_PORT, id=FOLLOWER_ID, disable_torque_on_disconnect=False)
+    )
+    leader.connect()
+    follower.connect()
+    cam = see.open_cam()
+    model, data = motion.load()
+    names = [f"{name}.pos" for name in JOINTS]
+    obs_rows: list[list[float]] = []
+    act_rows: list[list[float]] = []
+    try:
+        start_bgr = see.latest_frame(cam)
+        layout = table.put_calibrated(model, data, start_bgr)
+        marker_pose = {
+            "x": round(float(layout["marker_xy"][0]), 4),
+            "y": round(float(layout["marker_xy"][1]), 4),
+            "yaw_deg": round(float(layout["yaw_deg"]), 1),
+        }
+        live.publish(
+            {
+                "stage": "teleop",
+                "photo_jpeg": see.jpeg_b64(layout["drawn"]),
+                "message": "grabando demostración real con el líder",
+            }
+        )
+        tick = 0
+        while not stop.is_set():
+            started = time.perf_counter()
+            obs = follower.get_observation()
+            action = leader.get_action()
+            follower.send_action(action)
+            obs_rows.append([float(obs[n]) for n in names])
+            act_rows.append([float(action[n]) for n in names])
+            tick += 1
+            event: dict = {
+                "stage": "teleop",
+                "joints": {k: float(v) for k, v in action.items()},
+                "message": f"grabando demo real · {tick} frames",
+            }
+            if tick % 3 == 0:
+                photo = _cam_jpeg(cam)
+                if photo is not None:
+                    event["photo_jpeg"] = photo
+            live.publish(event)
+            delay = DT - (time.perf_counter() - started)
+            if delay > 0:
+                time.sleep(delay)
+
+        after_bgr = see.latest_frame(cam)
+        covered = False
+        try:
+            table.put_calibrated(model, data, after_bgr)
+            covered = bool(table.covered(model, data))
+        except Exception:
+            covered = False
+
+        folder = paths.DEMOS / time.strftime("%Y%m%d-%H%M%S")
+        folder.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(folder / "frame.jpg"), layout["drawn"])
+        cv2.imwrite(str(folder / "after.jpg"), after_bgr)
+        np.savez_compressed(
+            folder / "joints.npz",
+            names=np.array(names),
+            obs=np.asarray(obs_rows, dtype=np.float32),
+            actions=np.asarray(act_rows, dtype=np.float32),
+        )
+        meta = {
+            "source": "leader-demo",
+            "marker_pose": marker_pose,
+            "n_frames": len(act_rows),
+            "seconds": round(len(act_rows) * DT, 1),
+            "covered": covered,
+            "approved": covered,
+        }
+        (folder / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        live.publish(
+            {
+                "stage": "idle",
+                "message": f"demo guardada ({len(act_rows)} frames, {'dentro' if covered else 'fuera'})",
+            }
+        )
+        return meta
+    finally:
+        cam.disconnect()
+        if follower.is_connected:
+            follower.disconnect()
+        if leader.is_connected:
+            leader.disconnect()
+
+
+def mirror(stop: threading.Event) -> None:
+    """Teleop with the leader while streaming live camera, MuJoCo render, and leader/follower deltas."""
+    park.require_serial(LEADER_PORT, FOLLOWER_PORT)
+    leader = SO101Leader(SO101LeaderConfig(port=LEADER_PORT, id=LEADER_ID))
+    follower = SO101Follower(
+        SO101FollowerConfig(port=FOLLOWER_PORT, id=FOLLOWER_ID, disable_torque_on_disconnect=False)
+    )
+    leader.connect()
+    follower.connect()
+    cam = _open_cam()
+    model, data = motion.load()
+    renderer = motion.make_renderer(model, width=480, height=360)
+    tick = 0
+    try:
+        while not stop.is_set():
+            started = time.perf_counter()
+            action = leader.get_action()
+            follower.send_action(action)
+            obs = follower.get_observation()
+            motion.apply_action(model, data, obs)
+            tick += 1
+            if tick % 3 == 0:
+                leader_d = {k: round(float(v), 2) for k, v in action.items()}
+                follower_d = {k: round(float(v), 2) for k, v in obs.items()}
+                delta_d = {k: round(follower_d[k] - leader_d[k], 2) for k in leader_d if k in follower_d}
+                event: dict = {
+                    "stage": "mirror",
+                    "joints": follower_d,
+                    "sim_jpeg": motion.render_jpeg(renderer, data),
+                    "tip_xy": motion.tip_xy(model, data),
+                    "mirror": {
+                        "leader": leader_d,
+                        "follower": follower_d,
+                        "delta": delta_d,
+                        "tip_xyz": [round(float(v), 4) for v in data.site("gripperframe").xpos],
+                    },
+                    "message": "espejo sim-to-real activo",
+                }
+                if cam is not None:
+                    photo = _cam_jpeg(cam)
+                    if photo is not None:
+                        event["photo_jpeg"] = photo
+                live.publish(event)
+            delay = DT - (time.perf_counter() - started)
+            if delay > 0:
+                time.sleep(delay)
+    finally:
+        renderer.close()
+        if cam is not None:
+            cam.disconnect()
+        if follower.is_connected:
+            follower.disconnect()
+        if leader.is_connected:
+            leader.disconnect()
+        live.publish({"stage": "idle", "message": "espejo detenido"})
 
 
 def _open_cam() -> see.OpenCVCamera | None:

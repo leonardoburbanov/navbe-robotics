@@ -216,7 +216,7 @@ export function Journey({
 
   return (
     <div className="grid gap-6">
-      {/* Navbe Robots Space HUD Hero with Bot Copilot + Live 3D LeRobot SO-101 */}
+      {/* Navbe Robotics HUD with Bot copilot and the active model's 3D view */}
       <Card className="hud-frame overflow-hidden border-border bg-card">
         <CardContent className="grid gap-6 py-6 lg:grid-cols-[1.15fr_0.85fr] lg:items-center">
           <div className="space-y-4">
@@ -225,12 +225,12 @@ export function Journey({
                 mood={botMood}
                 tint={botMood === "happy" ? "#7ec3e6" : "#9fb4ff"}
                 size={68}
-                label="Copiloto Bot de Navbe Robots"
+                label="Copiloto Bot de Navbe Robotics"
               />
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="outline" className="border-callline font-mono text-soft">
-                    LeRobot SO-101 · LVL {completedCore}/{coreMissions.length}
+                    SO-101 · LVL {completedCore}/{coreMissions.length}
                   </Badge>
                   <span className="font-mono text-xs text-muted-foreground">{pilotRank(completedCore)}</span>
                 </div>
@@ -243,7 +243,7 @@ export function Journey({
             {!connected ? (
               <div className="space-y-2.5">
                 <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
-                  Enciende la consola local para <span className="navbe-grad-text">despertar tu LeRobot SO-101</span>
+                  Enciende la consola local para <span className="navbe-grad-text">despertar el robot</span>
                 </h2>
                 <p className="text-sm text-muted-foreground">
                   Conecta USB y energía del brazo, luego ejecuta este comando en la raíz del proyecto:
@@ -275,7 +275,7 @@ export function Journey({
             ) : (
               <div className="space-y-2">
                 <h2 className="text-xl font-semibold tracking-tight md:text-2xl">
-                  Tu LeRobot SO-101 está <span className="navbe-grad-text">listo para la Arena</span>
+                  El modelo activo está <span className="navbe-grad-text">listo para la Arena</span>
                 </h2>
                 <p className="text-sm text-muted-foreground">
                   Todas las etapas base están completas. Teleopera en vivo, prueba Ojo IA o inicia la Arena.
@@ -539,7 +539,7 @@ export function Journey({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 font-mono text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
           <span>
-            Robot activo: <strong className="text-foreground">LeRobot SO-101</strong>
+            Modelo activo: <strong className="text-foreground">SO-101</strong>
           </span>
           <span>
             Líder: <strong className="text-foreground">{status?.leader_port ?? "COM3"}</strong>

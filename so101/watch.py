@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import mujoco
@@ -17,6 +18,7 @@ from so101 import live
 from so101 import motion
 from so101 import park
 from so101 import paths
+from so101 import policy
 from so101 import see
 from so101 import table
 
@@ -24,6 +26,8 @@ PORT = "COM4"
 ROBOT_ID = "follower"
 SERVO_ACCEL = 80
 POLL_SECONDS = 3.0
+MAX_POLICY_STEP_DEG = 8.0
+MAX_POLICY_GRIP_STEP = 15.0
 # Closed-loop gripper contact thresholds in follower 0..100 units.
 GRIP_CONTACT_LAG = 4.0
 GRIP_RELIEF = 1.5
@@ -40,7 +44,7 @@ HOLD_SEGMENTS = {
 STAGES = ["foto", "homografia", "dentro", "frase", "postura", "trayectoria", "servos"]
 
 
-def main(stop: threading.Event | None = None) -> None:
+def main(stop: threading.Event | None = None, mode: Literal["ik", "policy"] = "ik") -> None:
     """Watch the sheet every few seconds and smoothly return the marker when outside.
 
     The CLI waits for Enter. The web panel passes stop, which ends the loop between cycles.
@@ -52,6 +56,11 @@ def main(stop: threading.Event | None = None) -> None:
     if demo:
         _run_demo()
         return
+
+    pol_model = None
+    pol_ckpt = None
+    if mode == "policy":
+        pol_model, pol_ckpt = policy.load_checkpoint()
 
     see.load_env()
     if not os.environ.get("OPENROUTER_API_KEY"):
@@ -78,12 +87,12 @@ def main(stop: threading.Event | None = None) -> None:
     try:
         if interactive:
             input("Vigilando la hoja (Enter inicia, Ctrl+C detiene)... ")
-        print("yendo a reposo")
-        live.publish({"stage": "servos", "message": "yendo a reposo", "stages": STAGES})
+        print(f"yendo a reposo (modo={mode})")
+        live.publish({"stage": "servos", "mode": mode, "message": "yendo a reposo", "stages": STAGES})
         _go_rest(robot, model, data, renderer)
         while not stop.is_set():
             _pose_sim(model, data, robot.get_observation())
-            live.publish({"stage": "foto", "message": "tomando foto", "stages": STAGES})
+            live.publish({"stage": "foto", "mode": mode, "message": "tomando foto", "stages": STAGES})
             frame = see.latest_frame(cam)
             try:
                 layout = table.put_calibrated(model, data, frame)
@@ -168,11 +177,53 @@ def main(stop: threading.Event | None = None) -> None:
                 continue
 
             obs = robot.get_observation()
+            H_mat = np.asarray(layout["H"], dtype=np.float64)
+            if mode == "policy" and pol_model is not None and pol_ckpt is not None:
+                live.publish(
+                    {
+                        "stage": "trayectoria",
+                        "mode": mode,
+                        "message": "ejecutando política entrenada en lazo cerrado",
+                    }
+                )
+                frames, play_info = _play_policy(
+                    robot,
+                    pol_model,
+                    pol_ckpt,
+                    layout,
+                    model,
+                    data,
+                    renderer,
+                    cam=cam,
+                    stop=stop,
+                )
+                phys = {"lifted": False, "lift_m": 0.0, "final_xy": layout["marker_xy"]}
+                trial = _save_trial(layout, choice, frames, phys, mode="policy")
+                after_frame = see.latest_frame(cam)
+                covered = _check_covered(model, data, after_frame)
+                _save_outcome(trial, after_frame, play_info, phys, covered=covered)
+                live.publish(
+                    {
+                        "stage": "foto",
+                        "mode": mode,
+                        "message": f"política lista ({'dentro' if covered else 'fuera'})",
+                        "s": 1.0,
+                        "last_trial": {
+                            "id": trial.name,
+                            "mode": mode,
+                            "covered": covered,
+                            "approved": covered,
+                        },
+                    }
+                )
+                _go_rest(robot, model, data, renderer)
+                time.sleep(POLL_SECONDS)
+                continue
+
             live.publish({"stage": "postura", "message": "resolviendo trayectoria"})
             frames, plan = motion.track(model, data, z_plane=layout.get("z_plane"))
             phys = motion.verify_in_physics(model, data, frames, plan)
             print(f"[fisica] lift={phys['lift_m'] * 100:.1f} cm lifted={phys['lifted']}")
-            H_mat = np.asarray(layout["H"], dtype=np.float64)
             layout["drawn"] = table.draw_grasp_reticle(
                 layout["drawn"],
                 H_mat,
@@ -194,7 +245,7 @@ def main(stop: threading.Event | None = None) -> None:
                     "message": f"{len(frames)} frames (sim lift {phys['lift_m'] * 100:.1f} cm)",
                 }
             )
-            trial = _save_trial(layout, choice, frames, phys)
+            trial = _save_trial(layout, choice, frames, phys, mode="ik")
             print(f"ejecutando ({len(frames)} frames, {len(frames) * motion.DT:.1f}s) -> {trial.name}")
             live.publish({"stage": "servos", "message": "mezclando desde pose actual", "trial": trial.name})
             _blend(robot, obs, frames[0], model, data, renderer, plan)
@@ -202,8 +253,22 @@ def main(stop: threading.Event | None = None) -> None:
                 robot, frames, model, data, renderer, plan, cam=cam, H=H_mat, trial=trial, stop=stop
             )
             after_frame = see.latest_frame(cam)
-            _save_outcome(trial, after_frame, play_info, phys)
-            live.publish({"stage": "foto", "message": "ciclo listo", "s": 1.0})
+            covered = _check_covered(model, data, after_frame)
+            _save_outcome(trial, after_frame, play_info, phys, covered=covered)
+            live.publish(
+                {
+                    "stage": "foto",
+                    "mode": mode,
+                    "message": f"ciclo listo ({'dentro' if covered else 'fuera'})",
+                    "s": 1.0,
+                    "last_trial": {
+                        "id": trial.name,
+                        "mode": mode,
+                        "covered": covered,
+                        "approved": covered,
+                    },
+                }
+            )
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
         print("\nDetenido.")
@@ -476,11 +541,102 @@ def _play(
     }
 
 
+def _play_policy(
+    robot,
+    pol_model,
+    pol_ckpt: dict,
+    layout: dict,
+    model,
+    data,
+    renderer,
+    cam=None,
+    stop: threading.Event | None = None,
+) -> tuple[list[dict[str, float]], dict]:
+    """Run the trained BC policy closed-loop on the real follower with per-step delta clamping."""
+    names = [f"{name}.pos" for name in motion.JOINTS]
+    n_steps = int(pol_ckpt.get("avg_steps", 393))
+    mx, my = float(layout["marker_xy"][0]), float(layout["marker_xy"][1])
+    yaw_rad = float(np.deg2rad(float(layout["yaw_deg"])))
+    cond = np.array([mx, my, np.sin(yaw_rad), np.cos(yaw_rad)], dtype=np.float32)
+
+    frames: list[dict[str, float]] = []
+    actual_rows: list[list[float]] = []
+
+    obs = robot.get_observation()
+    prev = np.array([float(obs[n]) for n in names], dtype=np.float32)
+
+    for step in range(n_steps):
+        if stop is not None and stop.is_set():
+            break
+        started = time.perf_counter()
+        obs = robot.get_observation()
+        obs_vec = np.array([float(obs[n]) for n in names], dtype=np.float32)
+        actual_rows.append(obs_vec.tolist())
+
+        raw_pred = policy.predict_step(pol_model, pol_ckpt, obs_vec, cond, step, n_steps)
+        # Safety clamp: limit per-step angular delta so a noisy prediction never jerks the real arm.
+        clamped = raw_pred.copy()
+        for j in range(5):
+            delta = float(np.clip(raw_pred[j] - prev[j], -MAX_POLICY_STEP_DEG, MAX_POLICY_STEP_DEG))
+            clamped[j] = float(np.clip(prev[j] + delta, -170.0, 170.0))
+        grip_delta = float(np.clip(raw_pred[5] - prev[5], -MAX_POLICY_GRIP_STEP, MAX_POLICY_GRIP_STEP))
+        clamped[5] = float(np.clip(prev[5] + grip_delta, 4.0, 100.0))
+        prev = clamped
+
+        action = {name: float(clamped[j]) for j, name in enumerate(names)}
+        frames.append(action)
+        robot.send_action(action)
+        motion.apply_action(model, data, action)
+        motion.follow_grasp(model, data)
+
+        s = step / max(1, n_steps - 1)
+        event: dict = {
+            "stage": "servos",
+            "mode": "policy",
+            "segment": "política",
+            "frame_i": step,
+            "n_frames": n_steps,
+            "s": s,
+            "joints": action,
+            "tip_xy": motion.tip_xy(model, data),
+            "marker_xy": motion.marker_xy(model, data),
+            "message": f"política {step + 1}/{n_steps}",
+        }
+        if time.perf_counter() - started < motion.DT * 0.55:
+            event["sim_jpeg"] = motion.render_jpeg(renderer, data)
+        if cam is not None and step % 6 == 0:
+            try:
+                event["photo_jpeg"] = see.jpeg_b64(cam.read())
+            except Exception:
+                pass
+        live.publish(event)
+        delay = motion.DT - (time.perf_counter() - started)
+        if delay > 0:
+            time.sleep(delay)
+
+    return frames, {
+        "contact": False,
+        "missed_air": False,
+        "held_grip": None,
+        "actual_joints": actual_rows,
+    }
+
+
+def _check_covered(model, data, after_bgr: np.ndarray) -> bool:
+    """Verify via calibrated homography whether the marker ended fully inside the sheet."""
+    try:
+        table.put_calibrated(model, data, after_bgr)
+        return bool(table.covered(model, data))
+    except Exception:
+        return False
+
+
 def _save_trial(
     layout: dict,
     choice: dict,
     frames: list[dict[str, float]],
     physics: dict | None = None,
+    mode: str = "ik",
 ) -> Path:
     """Keep the photo, the map, and the joint path for this run."""
     folder = paths.TRIALS / time.strftime("%Y%m%d-%H%M%S")
@@ -490,6 +646,7 @@ def _save_trial(
     joints = np.array([[frame[name] for name in names] for frame in frames], dtype=np.float32)
     np.savez_compressed(folder / "joints.npz", names=np.array(names), joints=joints)
     meta = {
+        "mode": mode,
         "marker_xy": layout["marker_xy"],
         "paper_xy": layout["paper_xy"],
         "yaw_deg": layout["yaw_deg"],
@@ -502,7 +659,13 @@ def _save_trial(
     return folder
 
 
-def _save_outcome(folder: Path, after_bgr: np.ndarray, play_info: dict, physics: dict) -> None:
+def _save_outcome(
+    folder: Path,
+    after_bgr: np.ndarray,
+    play_info: dict,
+    physics: dict,
+    covered: bool = False,
+) -> None:
     """Save post-episode photo, measured servo trajectory, and contact outcome."""
     cv2.imwrite(str(folder / "after.jpg"), after_bgr)
     names = [f"{name}.pos" for name in motion.JOINTS]
@@ -516,8 +679,10 @@ def _save_outcome(folder: Path, after_bgr: np.ndarray, play_info: dict, physics:
         "missed_air": bool(play_info.get("missed_air")),
         "held_grip": play_info.get("held_grip"),
         "physics_lifted": bool(physics.get("lifted")),
+        "covered": covered,
+        "succeeded": covered,
     }
-    if outcome["missed_air"] or not outcome["contact"]:
+    if not covered and (outcome["missed_air"] or not outcome["contact"]):
         before_img = cv2.imread(str(folder / "frame.jpg"))
         if before_img is not None:
             try:
@@ -527,6 +692,7 @@ def _save_outcome(folder: Path, after_bgr: np.ndarray, play_info: dict, physics:
             except Exception as exc:
                 print(f"[aviso] diagnostico omitido: {exc}")
     meta["outcome"] = outcome
+    meta["approved"] = covered
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 

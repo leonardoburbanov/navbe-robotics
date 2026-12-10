@@ -1,6 +1,6 @@
 import "katex/dist/katex.min.css";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Compass, Eye, Gamepad2, KeyRound, Layers, Menu, Moon, Sun, Wrench } from "lucide-react";
+import { Compass, Eye, Gamepad2, KeyRound, Layers, Menu, Moon, Power, Square, Sun, Wrench } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiCall } from "@/lib/api";
 import { botToast } from "@/lib/botToast";
-import type { SetupStatus, View } from "@/types";
+import type { ArenaMode, SetupStatus, View } from "@/types";
 import { Calibrate } from "@/views/Calibrate";
 import { Journey } from "@/views/Journey";
 import { Monitor } from "@/views/Monitor";
@@ -38,6 +38,7 @@ function readView(): View {
 export default function App() {
   const { state, connected } = useLive();
   const [view, setView] = useState<View>(readView);
+  const [arenaMode, setArenaMode] = useState<ArenaMode>("ik");
   const [menuOpen, setMenuOpen] = useState(false);
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [theme, setTheme] = useState<Theme>(() =>
@@ -75,7 +76,7 @@ export default function App() {
       return;
     }
     if (connected && !prevConnectedRef.current) {
-      botToast.success("LeRobot SO-101 conectado", "Socket en vivo activo en 127.0.0.1:8765");
+      botToast.success("Navbe Robotics en línea", "Socket en vivo activo en 127.0.0.1:8765");
     } else if (!connected && prevConnectedRef.current) {
       botToast.warning("Conexión perdida con la consola", "Reintentando conectar con so101.serve…");
     }
@@ -112,7 +113,7 @@ export default function App() {
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground">
             <span className="inline-block h-2 w-2 rounded-full bg-cyan" />
-            <span className="text-foreground">LeRobot SO-101</span>
+            <span className="text-foreground">Navbe Robotics</span>
             <span aria-hidden="true">/</span>
             <span className="text-soft">LVL {completedCount}/5</span>
           </div>
@@ -120,11 +121,40 @@ export default function App() {
             Navbe <span className="navbe-grad-text">Robots</span>
           </h1>
           <p className="text-sm text-muted-foreground">
-            De la caja a la mesa: calibra tu LeRobot SO-101, prueba su visión y activa el modo autónomo.
+            De la caja a la mesa: calibra el modelo activo, prueba su visión y activa el modo autónomo.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {connected && state.job?.status === "running" && (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                apiCall("POST", "/jobs/stop")
+                  .then(() => botToast.info(`Deteniendo ${state.job?.name ?? "proceso"}`))
+                  .catch((err) => botToast.error("No se pudo detener", err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              <Square className="mr-1.5 h-3.5 w-3.5" />
+              Detener {state.job.name}
+            </Button>
+          )}
+          {connected && (
+            <Button
+              variant="outline"
+              size="sm"
+              title="Cerrar limpiamente el servidor Python (so101.serve)"
+              onClick={() => {
+                apiCall("POST", "/shutdown")
+                  .then(() => botToast.info("Apagando servidor backend", "Puertos serie y socket liberados."))
+                  .catch((err) => botToast.error("No se pudo apagar", err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              <Power className="mr-1.5 h-3.5 w-3.5" />
+              Apagar API
+            </Button>
+          )}
           <Badge variant={connected ? "outline" : "secondary"} className={connected ? "border-ok/50 text-ok" : ""}>
             <span
               className={`mr-1.5 inline-block h-2 w-2 rounded-full ${connected ? "bg-ok" : "bg-muted-foreground"}`}
@@ -172,7 +202,7 @@ export default function App() {
           </SheetTrigger>
           <SheetContent side="left">
             <SheetHeader>
-              <SheetTitle>Navbe Robots · LeRobot SO-101</SheetTitle>
+              <SheetTitle>Navbe Robotics</SheetTitle>
             </SheetHeader>
             <ul className="flex flex-col gap-1 px-4">
               {VIEWS.map((item) => {
@@ -208,8 +238,28 @@ export default function App() {
         )}
         {view === "calibrate" && <Calibrate state={state} connected={connected} status={status} />}
         {view === "vision" && <Vision state={state} connected={connected} />}
-        {view === "monitor" && <Monitor state={state} connected={connected} status={status} onNavigate={go} />}
-        {view === "train" && <Train state={state} connected={connected} />}
+        {view === "monitor" && (
+          <Monitor
+            state={state}
+            connected={connected}
+            status={status}
+            mode={arenaMode}
+            onModeChange={setArenaMode}
+            onNavigate={go}
+          />
+        )}
+        {view === "train" && (
+          <Train
+            state={state}
+            connected={connected}
+            status={status}
+            onNavigate={go}
+            onPromoteToArena={() => {
+              setArenaMode("policy");
+              go("monitor");
+            }}
+          />
+        )}
         {view === "settings" && <Settings onSaved={refreshStatus} />}
       </main>
 

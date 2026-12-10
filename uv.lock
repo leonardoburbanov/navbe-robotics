@@ -1390,7 +1390,7 @@ wheels = [
 ]
 
 [[package]]
-name = "robotics-le-robot-so-101"
+name = "navbe-robotics"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

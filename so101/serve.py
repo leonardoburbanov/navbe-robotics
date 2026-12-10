@@ -24,6 +24,8 @@ CALIB_KEYS = {"click", "s", "w", "undo", "enter", "quit"}
 _lock = threading.Lock()
 _job: dict[str, Any] = {"name": None, "status": "idle", "error": None}
 _stop: threading.Event | None = None
+_worker: threading.Thread | None = None
+_shutdown = threading.Event()
 _web = WebOperator(publish=live.publish)
 
 
@@ -41,9 +43,34 @@ class KeyBody(BaseModel):
     key: str
 
 
+class MonitorBody(BaseModel):
+    """Arena execution mode: classic IK planner or trained BC policy."""
+
+    mode: str = "ik"
+
+
+class PolicyTrainBody(BaseModel):
+    """Dataset source for BC policy training."""
+
+    source: str = "synth"
+
+
+class TrialLabelBody(BaseModel):
+    """User approval flag to include or exclude a real Arena trial in retraining."""
+
+    approved: bool
+
+
+class ProfileBody(BaseModel):
+    """Live offset adjustments for aligning MuJoCo with the real follower."""
+
+    joint_offsets_deg: dict[str, float]
+    gripper_hold: float | None = None
+
+
 def _start(name: str, target: Callable[[threading.Event], object]) -> dict[str, Any]:
     """Run one robot job in a thread. A second request gets 409 until the first ends."""
-    global _stop
+    global _stop, _worker
     with _lock:
         if _job["status"] == "running":
             raise HTTPException(status_code=409, detail=f"ocupado: {_job['name']}")
@@ -52,7 +79,9 @@ def _start(name: str, target: Callable[[threading.Event], object]) -> dict[str, 
         _job.update(name=name, status="running", error=None)
         snapshot = dict(_job)
     live.publish({"job": snapshot})
-    threading.Thread(target=_run, args=(name, target, stop), daemon=True).start()
+    worker = threading.Thread(target=_run, args=(name, target, stop), daemon=True)
+    _worker = worker
+    worker.start()
     return snapshot
 
 
@@ -63,6 +92,18 @@ def _finish(name: str) -> dict[str, bool]:
             raise HTTPException(status_code=409, detail=f"no corre {name}")
         _stop.set()
     return {"ok": True}
+
+
+def stop_active() -> str | None:
+    """Signal whatever robot job is currently running to stop cleanly (including calibration prompts)."""
+    with _lock:
+        name = _job["name"] if _job["status"] == "running" else None
+        stop = _stop
+    if stop is not None:
+        stop.set()
+    if name in ("zero-pose", "hover", "touch-z"):
+        _web.push(Pick("quit", 0.0, 0.0))
+    return name
 
 
 def _run(name: str, target: Callable[[threading.Event], object], stop: threading.Event) -> None:
@@ -142,6 +183,17 @@ def _routes(app: FastAPI) -> None:
     def jobs() -> dict[str, Any]:
         return dict(_job)
 
+    @app.post("/jobs/stop")
+    def stop_any_job() -> dict[str, Any]:
+        stopped = stop_active()
+        return {"ok": True, "stopped": stopped}
+
+    @app.post("/shutdown")
+    def shutdown_server() -> dict[str, bool]:
+        stop_active()
+        _shutdown.set()
+        return {"ok": True}
+
     @app.post("/jobs/leader")
     def leader() -> dict[str, Any]:
         return _start("leader", _open_leader_console)
@@ -161,6 +213,47 @@ def _routes(app: FastAPI) -> None:
     @app.post("/jobs/teach/save")
     def teach_save() -> dict[str, bool]:
         return _finish("teach")
+
+    @app.post("/jobs/mirror/start")
+    def mirror_start() -> dict[str, Any]:
+        return _start("mirror", teach.mirror)
+
+    @app.post("/jobs/mirror/stop")
+    def mirror_stop() -> dict[str, bool]:
+        return _finish("mirror")
+
+    @app.get("/profile")
+    def get_profile() -> dict[str, Any]:
+        import json
+
+        saved = json.loads(paths.PROFILE.read_text(encoding="utf-8")) if paths.PROFILE.is_file() else {}
+        offsets = saved.get("joint_offsets_deg") or {}
+        return {
+            "joint_offsets_deg": {name: round(float(offsets.get(name, 0.0)), 3) for name in motion.JOINTS[:-1]},
+            "gripper_hold": round(float(saved.get("gripper_hold", motion.GRIP_HOLD)), 2),
+            "gripper_open": round(float(saved.get("gripper_open", motion.GRIP_OPEN)), 2),
+            "sim_aligned": motion.sim_alignment(),
+        }
+
+    @app.put("/profile")
+    def put_profile(body: ProfileBody) -> dict[str, Any]:
+        import json
+
+        saved = json.loads(paths.PROFILE.read_text(encoding="utf-8")) if paths.PROFILE.is_file() else {}
+        offsets = saved.get("joint_offsets_deg") or {}
+        for name in motion.JOINTS[:-1]:
+            if name in body.joint_offsets_deg:
+                offsets[name] = round(float(body.joint_offsets_deg[name]), 3)
+        saved["joint_offsets_deg"] = offsets
+        if body.gripper_hold is not None:
+            saved["gripper_hold"] = round(max(4.0, min(95.0, float(body.gripper_hold))), 2)
+        paths.PROFILE.parent.mkdir(parents=True, exist_ok=True)
+        paths.PROFILE.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+        return {
+            "joint_offsets_deg": offsets,
+            "gripper_hold": saved.get("gripper_hold", motion.GRIP_HOLD),
+            "sim_aligned": motion.sim_alignment(),
+        }
 
     @app.post("/jobs/zero-pose")
     def zero_pose() -> dict[str, Any]:
@@ -190,9 +283,20 @@ def _routes(app: FastAPI) -> None:
     def synth_summary() -> dict[str, Any]:
         return synth.dataset_summary()
 
+    @app.post("/jobs/demo/start")
+    def demo_start() -> dict[str, Any]:
+        return _start("demo", teach.record_demo)
+
+    @app.post("/jobs/demo/stop")
+    def demo_stop() -> dict[str, bool]:
+        return _finish("demo")
+
     @app.post("/jobs/policy/train")
-    def policy_train_start() -> dict[str, Any]:
-        return _start("policy-train", policy.train)
+    def policy_train_start(body: PolicyTrainBody | None = None) -> dict[str, Any]:
+        source = (body.source if body else "synth").strip()
+        if source not in ("synth", "real", "hybrid"):
+            raise HTTPException(status_code=400, detail=f"fuente desconocida: {source}")
+        return _start("policy-train", lambda stop: policy.train(stop, source=source))
 
     @app.post("/jobs/policy/train/stop")
     def policy_train_stop() -> dict[str, bool]:
@@ -207,12 +311,31 @@ def _routes(app: FastAPI) -> None:
         return _finish("policy-eval")
 
     @app.post("/monitor/start")
-    def monitor_start() -> dict[str, Any]:
-        return _start("monitor", lambda stop: watch.main(stop))
+    def monitor_start(body: MonitorBody | None = None) -> dict[str, Any]:
+        mode = (body.mode if body else "ik").strip()
+        if mode not in ("ik", "policy"):
+            raise HTTPException(status_code=400, detail=f"modo desconocido: {mode}")
+        if mode == "policy" and not paths.POLICY.is_file():
+            raise HTTPException(status_code=400, detail="no hay política entrenada todavía")
+        return _start("monitor", lambda stop: watch.main(stop, mode=mode))
 
     @app.post("/monitor/stop")
     def monitor_stop() -> dict[str, bool]:
         return _finish("monitor")
+
+    @app.post("/trials/{trial_id}/label")
+    def label_trial(trial_id: str, body: TrialLabelBody) -> dict[str, Any]:
+        if "/" in trial_id or "\\" in trial_id or ".." in trial_id:
+            raise HTTPException(status_code=400, detail="id de ensayo inválido")
+        meta_path = paths.TRIALS / trial_id / "meta.json"
+        if not meta_path.is_file():
+            raise HTTPException(status_code=404, detail=f"ensayo no encontrado: {trial_id}")
+        import json
+
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["approved"] = bool(body.approved)
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return {"id": trial_id, "approved": bool(body.approved)}
 
     @app.post("/calib/event")
     def calib_event(body: CalibEvent) -> dict[str, bool]:
@@ -240,6 +363,8 @@ def _routes(app: FastAPI) -> None:
             "calib": paths.CALIB.is_file(),
             "tips": paths.TIPS.is_file(),
             "grasp": paths.GRASP_POSE.is_file(),
+            "policy": paths.POLICY.is_file(),
+            "sim_aligned": motion.sim_alignment(),
             "model": see.MODEL,
             "leader_port": teach.LEADER_PORT,
             "follower_port": teach.FOLLOWER_PORT,
@@ -256,10 +381,24 @@ def _routes(app: FastAPI) -> None:
 
 
 def main() -> None:
-    """Serve the panel API and the live socket on 127.0.0.1:8765."""
+    """Serve the panel API and the live socket on 127.0.0.1:8765 with clean Ctrl+C and /shutdown."""
+    _shutdown.clear()
     live.start(configure=_routes)
-    print("panel API lista en http://127.0.0.1:8765 · abre el visor con pnpm dev")
-    threading.Event().wait()
+    print("panel API lista en http://127.0.0.1:8765 · Ctrl+C para salir", flush=True)
+    try:
+        # Poll with short timeout so Windows delivers KeyboardInterrupt promptly.
+        while not _shutdown.wait(0.3):
+            pass
+    except KeyboardInterrupt:
+        print("\nCerrando consola...", flush=True)
+    finally:
+        stopped = stop_active()
+        if stopped:
+            print(f"Deteniendo proceso activo: {stopped}...", flush=True)
+        if _worker is not None and _worker.is_alive():
+            _worker.join(timeout=4.0)
+        live.stop()
+        print("Consola cerrada.", flush=True)
 
 
 if __name__ == "__main__":
