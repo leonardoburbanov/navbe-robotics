@@ -20,9 +20,9 @@ def test_round_trip_into_policy_layout() -> None:
     _add("a", seed=7)
     (episode,) = dataset.load(("synth",))
     assert episode["seed"] == 7
-    x, y = policy._pack_episode(episode)
-    assert x.shape == (N, 11) and y.shape == (N, 6)
-    np.testing.assert_allclose(x[0], [*(ACTIONS[0] + 1), 0.2, 0.1, 1.0, 0.0, 0.0], atol=1e-6)
+    x, y = policy.pack_episode(episode)
+    assert x.shape == (N, 5) and y.shape == (N, 6)
+    np.testing.assert_allclose(x[0], [0.2, 0.1, 1.0, 0.0, 0.0], atol=1e-6)
     assert x[-1, -1] == 1.0
     np.testing.assert_array_equal(y, ACTIONS)
 

@@ -172,7 +172,7 @@ def main(stop: threading.Event | None = None, mode: Literal["ik", "policy"] = "i
                     {
                         "stage": "trayectoria",
                         "mode": mode,
-                        "message": "ejecutando política entrenada en lazo cerrado",
+                        "message": "ejecutando la política entrenada",
                     }
                 )
                 frames, play_info = _play_policy(
@@ -541,7 +541,7 @@ def _play_policy(
     cam=None,
     stop: threading.Event | None = None,
 ) -> tuple[list[dict[str, float]], dict]:
-    """Run the trained BC policy closed-loop on the real follower with per-step delta clamping."""
+    """Run the trained BC policy on the real follower with per-step delta clamping."""
     names = [f"{name}.pos" for name in motion.JOINTS]
     n_steps = int(pol_ckpt.get("avg_steps", 393))
     mx, my = float(layout["marker_xy"][0]), float(layout["marker_xy"][1])
@@ -562,7 +562,7 @@ def _play_policy(
         obs_vec = np.array([float(obs[n]) for n in names], dtype=np.float32)
         actual_rows.append(obs_vec.tolist())
 
-        raw_pred = policy.predict_step(pol_model, pol_ckpt, obs_vec, cond, step, n_steps)
+        raw_pred = policy.predict_step(pol_model, pol_ckpt, cond, step, n_steps)
         # Safety clamp: limit per-step angular delta so a noisy prediction never jerks the real arm.
         clamped = raw_pred.copy()
         for j in range(5):

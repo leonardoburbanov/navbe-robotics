@@ -1,0 +1,12 @@
+# Behaviour cloning of the scripted expert, trained without randomization,
+# then tested both in the same conditions and with everything randomized.
+name: so101_bc
+seed: 0
+data:
+  episodes: 200
+  randomization: none
+train:
+  epochs: 200
+eval:
+  episodes: 100
+  randomization: [none, full]

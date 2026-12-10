@@ -59,11 +59,12 @@ def validate(obs: np.ndarray, actions: np.ndarray) -> None:
         raise InvalidEpisode(f"salto de {jump:.0f}° entre dos frames")
 
 
-def labels() -> dict[str, dict[str, Any]]:
-    """Every episode's labels, keyed by episode id."""
-    if not _labels_file().is_file():
+def labels(root: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Every episode's labels, keyed by episode id. root defaults to data/dataset."""
+    file = _labels_file(root or paths.DATASET)
+    if not file.is_file():
         return {}
-    return json.loads(_labels_file().read_text(encoding="utf-8"))
+    return json.loads(file.read_text(encoding="utf-8"))
 
 
 def usable(label: dict[str, Any]) -> bool:
@@ -81,6 +82,7 @@ def add_episode(
     marker_pose: dict[str, float],
     success: bool | None,
     approved: bool | None = None,
+    root: Path | None = None,
     **extra: Any,
 ) -> None:
     """Validate and append one episode. source is 'synth', 'demo' or 'arena'."""
@@ -92,15 +94,16 @@ def add_episode(
     yaw = np.deg2rad(marker_pose["yaw_deg"])
     cond = np.array([marker_pose["x"], marker_pose["y"], np.sin(yaw), np.cos(yaw)], dtype=np.float32)
 
+    root = root or paths.DATASET
     with _lock:
-        known = labels()
+        known = labels(root)
         if episode_id in known:
             raise InvalidEpisode(f"el episodio {episode_id} ya está guardado")
-        if (paths.DATASET / "meta" / "info.json").is_file():
-            ds = LeRobotDataset.resume(REPO_ID, root=paths.DATASET)
+        if (root / "meta" / "info.json").is_file():
+            ds = LeRobotDataset.resume(REPO_ID, root=root)
         else:
             ds = LeRobotDataset.create(
-                REPO_ID, fps=int(round(1.0 / DT)), features=_features(), root=paths.DATASET,
+                REPO_ID, fps=int(round(1.0 / DT)), features=_features(), root=root,
                 robot_type=ACTIVE.id, use_videos=False,
             )
         index = ds.meta.total_episodes
@@ -122,7 +125,7 @@ def add_episode(
             "marker_pose": marker_pose,
             **extra,
         }
-        _write_labels(known)
+        _write_labels(root, known)
 
 
 def add_trial(folder: Path) -> None:
@@ -159,22 +162,23 @@ def set_approved(episode_id: str, approved: bool) -> bool:
         if episode_id not in known:
             return False
         known[episode_id]["approved"] = approved
-        _write_labels(known)
+        _write_labels(paths.DATASET, known)
         return True
 
 
-def load(sources: tuple[str, ...]) -> list[dict[str, Any]]:
+def load(sources: tuple[str, ...], root: Path | None = None) -> list[dict[str, Any]]:
     """Usable episodes from these sources, with their obs, cond and action arrays."""
+    root = root or paths.DATASET
     wanted = {
         label["episode_index"]: {"id": episode_id, **label}
-        for episode_id, label in labels().items()
+        for episode_id, label in labels(root).items()
         if label["source"] in sources and usable(label)
     }
     if not wanted:
         return []
     import pandas as pd
 
-    files = sorted((paths.DATASET / "data").rglob("*.parquet"))
+    files = sorted((root / "data").rglob("*.parquet"))
     frames = pd.concat([pd.read_parquet(f) for f in files]).sort_values(["episode_index", "frame_index"])
     out = []
     for index, group in frames[frames["episode_index"].isin(wanted)].groupby("episode_index"):
@@ -198,12 +202,12 @@ def _features() -> dict:
     }
 
 
-def _labels_file():
-    return paths.DATASET / "navbe_episodes.json"
+def _labels_file(root: Path) -> Path:
+    return root / "navbe_episodes.json"
 
 
-def _write_labels(known: dict) -> None:
+def _write_labels(root: Path, known: dict) -> None:
     # Write then rename, so a crash cannot leave half a file.
-    tmp = _labels_file().with_suffix(".tmp")
+    tmp = _labels_file(root).with_suffix(".tmp")
     tmp.write_text(json.dumps(known, indent=1), encoding="utf-8")
-    os.replace(tmp, _labels_file())
+    os.replace(tmp, _labels_file(root))

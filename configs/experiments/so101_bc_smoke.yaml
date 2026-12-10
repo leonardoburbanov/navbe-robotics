@@ -1,0 +1,11 @@
+# Two-minute check that the whole pipeline runs. Too little data to be a good policy.
+name: so101_bc_smoke
+seed: 0
+data:
+  episodes: 24
+  randomization: none
+train:
+  epochs: 40
+eval:
+  episodes: 8
+  randomization: [none]

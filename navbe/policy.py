@@ -1,36 +1,47 @@
-"""Behavior Cloning MLP policy trained on synthetic and/or real episodes and evaluated closed-loop."""
+"""Behavior Cloning MLP policy trained on synthetic and/or real episodes and evaluated in MuJoCo."""
 
 from __future__ import annotations
 
 import json
+import math
+import shutil
 import threading
 import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import torch
 from torch import nn
 
-from navbe import dataset, live, motion, paths
+from navbe import dataset, live, motion, paths, runs
 from navbe.env import NavbeEnv
 
 DataSource = Literal["synth", "real", "hybrid"]
 
 MIN_EPISODES = 3
-EPOCHS = 120
-BATCH_SIZE = 256
+EPOCHS = 200
+BATCH_SIZE = 1024
+# What the network sees. Saved in the checkpoint so an old one is refused instead of misread.
+INPUTS = "marker+time"
 LR = 2e-3
 EVAL_PUBLISH_DT = 1.0 / 10.0
 
 
 def _build_mlp() -> nn.Sequential:
-    """3-layer MLP mapping [6 joints, marker x, y, sin(yaw), cos(yaw), t_norm] -> 6 joint targets."""
+    """MLP mapping [marker x, y, sin(yaw), cos(yaw), t_norm] -> 6 joint targets."""
+    # ponytail: joint positions are deliberately not an input. With them the network learns to
+    # repeat where the arm already is and never moves (0/40 against 31/40 without). The price is
+    # that it cannot react to a disturbance; action chunking is the next step if that matters.
     return nn.Sequential(
-        nn.Linear(11, 128),
+        nn.Linear(5, 256),
         nn.ReLU(),
-        nn.Linear(128, 128),
+        nn.Linear(256, 256),
         nn.ReLU(),
-        nn.Linear(128, 6),
+        nn.Linear(256, 256),
+        nn.ReLU(),
+        nn.Linear(256, 6),
     )
 
 
@@ -41,10 +52,10 @@ SOURCES: dict[str, tuple[str, ...]] = {
 }
 
 
-def _pack_episode(episode: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
-    """Build (X, Y): X is joints, marker pose and normalized time; Y is the joint targets."""
+def pack_episode(episode: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    """Build (X, Y): X is marker pose and normalized time; Y is the joint targets."""
     t_norm = np.linspace(0.0, 1.0, len(episode["actions"]), dtype=np.float32).reshape(-1, 1)
-    return np.hstack([episode["obs"], episode["cond"], t_norm]), episode["actions"]
+    return np.hstack([episode["cond"], t_norm]), episode["actions"]
 
 
 def list_real_episodes() -> tuple[int, int]:
@@ -61,14 +72,17 @@ def _load_episodes(source: DataSource) -> tuple[list[tuple[np.ndarray, np.ndarra
             f"Se necesitan al menos {MIN_EPISODES} episodios para '{source}' (hay {len(loaded)})."
         )
     synth_count = sum(e["source"] == "synth" for e in loaded)
-    return [_pack_episode(e) for e in loaded], synth_count, len(loaded) - synth_count
+    return [pack_episode(e) for e in loaded], synth_count, len(loaded) - synth_count
 
 
-def load_checkpoint() -> tuple[nn.Sequential, dict[str, Any]]:
-    """Load the saved BC policy checkpoint for inference in MuJoCo or Arena."""
-    if not paths.POLICY.is_file():
+def load_checkpoint(path: Path | None = None) -> tuple[nn.Sequential, dict[str, Any]]:
+    """Load a checkpoint (by default the active one) for inference in MuJoCo or Arena."""
+    path = path or paths.POLICY
+    if not path.is_file():
         raise RuntimeError("Aún no hay política entrenada. Pulsa 'Entrenar política' primero.")
-    ckpt = torch.load(paths.POLICY, map_location="cpu", weights_only=False)
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    if ckpt.get("inputs") != INPUTS:
+        raise RuntimeError("La política guardada es de una versión anterior. Vuelve a entrenarla.")
     model = _build_mlp()
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
@@ -78,7 +92,6 @@ def load_checkpoint() -> tuple[nn.Sequential, dict[str, Any]]:
 def predict_step(
     model: nn.Sequential,
     ckpt: dict[str, Any],
-    obs: np.ndarray,
     cond: np.ndarray,
     step: int,
     n_steps: int,
@@ -89,38 +102,37 @@ def predict_step(
     y_mean = np.asarray(ckpt["y_mean"], dtype=np.float32)
     y_std = np.asarray(ckpt["y_std"], dtype=np.float32)
     t_norm = np.array([min(1.0, step / max(1, n_steps - 1))], dtype=np.float32)
-    feat = (np.concatenate([obs.astype(np.float32), cond.astype(np.float32), t_norm]) - x_mean) / x_std
+    feat = (np.concatenate([cond.astype(np.float32), t_norm]) - x_mean) / x_std
     with torch.no_grad():
         pred_norm = model(torch.from_numpy(feat).unsqueeze(0)).squeeze(0).numpy()
     return (pred_norm * y_std + y_mean).astype(np.float32)
 
 
-def train(stop: threading.Event | None = None, source: DataSource = "synth") -> dict[str, Any]:
-    """Train a Behavior Cloning MLP with an 80/20 episode train/val split."""
+def fit(
+    episodes: list[tuple[np.ndarray, np.ndarray]],
+    seed: int = 42,
+    epochs: int = EPOCHS,
+    stop: threading.Event | None = None,
+    on_epoch: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Train on an 80/20 split by episode. Returns (checkpoint, training metrics)."""
+    if len(episodes) < MIN_EPISODES:
+        raise RuntimeError(f"Se necesitan al menos {MIN_EPISODES} episodios (hay {len(episodes)}).")
     stop = stop or threading.Event()
-    episodes, synth_count, real_count = _load_episodes(source)
-    n_episodes = len(episodes)
-    avg_steps = int(round(float(np.mean([len(ep[1]) for ep in episodes]))))
+    torch.manual_seed(seed)
+    order = np.random.default_rng(seed).permutation(len(episodes))
+    n_val = max(1, int(round(len(episodes) * 0.2)))
 
-    rng = np.random.default_rng(42)
-    order = rng.permutation(n_episodes)
-    n_val = max(1, int(round(n_episodes * 0.2)))
-    val_idx = order[:n_val]
-    train_idx = order[n_val:]
-
-    X_train = np.vstack([episodes[i][0] for i in train_idx]).astype(np.float32)
-    Y_train = np.vstack([episodes[i][1] for i in train_idx]).astype(np.float32)
-    X_val = np.vstack([episodes[i][0] for i in val_idx]).astype(np.float32)
-    Y_val = np.vstack([episodes[i][1] for i in val_idx]).astype(np.float32)
+    X_train = np.vstack([episodes[i][0] for i in order[n_val:]]).astype(np.float32)
+    Y_train = np.vstack([episodes[i][1] for i in order[n_val:]]).astype(np.float32)
+    X_val = np.vstack([episodes[i][0] for i in order[:n_val]]).astype(np.float32)
+    Y_val = np.vstack([episodes[i][1] for i in order[:n_val]]).astype(np.float32)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    device_name = "CUDA" if device.type == "cuda" else "CPU"
-
     x_mean = X_train.mean(axis=0)
     x_std = np.maximum(X_train.std(axis=0), 1e-5)
     y_mean = Y_train.mean(axis=0)
     y_std = np.maximum(Y_train.std(axis=0), 1e-5)
-
     x_t = torch.from_numpy((X_train - x_mean) / x_std).to(device)
     y_t = torch.from_numpy((Y_train - y_mean) / y_std).to(device)
     xv_t = torch.from_numpy((X_val - x_mean) / x_std).to(device)
@@ -128,33 +140,20 @@ def train(stop: threading.Event | None = None, source: DataSource = "synth") -> 
 
     model = _build_mlp().to(device)
     opt = torch.optim.Adam(model.parameters(), lr=LR)
+    steps = math.ceil(len(x_t) / BATCH_SIZE)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs * steps)
     loss_fn = nn.MSELoss()
+    metrics: dict[str, Any] = {
+        "epochs": 0,
+        "final_loss": None,
+        "final_val_loss": None,
+        "loss_history": [],
+        "val_loss_history": [],
+        "device": "CUDA" if device.type == "cuda" else "CPU",
+        "frames_used": len(x_t) + len(xv_t),
+    }
 
-    n_samples = len(x_t) + len(xv_t)
-    loss_history: list[float] = []
-    val_loss_history: list[float] = []
-
-    live.publish(
-        {
-            "policy_train": {
-                "status": "running",
-                "source": source,
-                "epoch": 0,
-                "epochs": EPOCHS,
-                "loss": None,
-                "val_loss": None,
-                "loss_history": [],
-                "val_loss_history": [],
-                "device": device_name,
-                "episodes_used": n_episodes,
-                "synth_episodes": synth_count,
-                "real_episodes": real_count,
-                "frames_used": n_samples,
-            }
-        }
-    )
-
-    for epoch in range(1, EPOCHS + 1):
+    for epoch in range(1, epochs + 1):
         if stop.is_set():
             break
         model.train()
@@ -163,88 +162,68 @@ def train(stop: threading.Event | None = None, source: DataSource = "synth") -> 
         for start in range(0, len(x_t), BATCH_SIZE):
             idx = perm[start : start + BATCH_SIZE]
             opt.zero_grad()
-            pred = model(x_t[idx])
-            loss = loss_fn(pred, y_t[idx])
+            loss = loss_fn(model(x_t[idx]), y_t[idx])
             loss.backward()
             opt.step()
+            schedule.step()
             total += float(loss.item()) * len(idx)
 
-        epoch_loss = round(total / max(1, len(x_t)), 5)
         model.eval()
         with torch.no_grad():
-            val_loss = round(float(loss_fn(model(xv_t), yv_t).item()), 5)
-        loss_history.append(epoch_loss)
-        val_loss_history.append(val_loss)
+            val_loss = float(loss_fn(model(xv_t), yv_t).item())
+        metrics["epochs"] = epoch
+        metrics["final_loss"] = round(total / len(x_t), 5)
+        metrics["final_val_loss"] = round(val_loss, 5)
+        metrics["loss_history"].append(metrics["final_loss"])
+        metrics["val_loss_history"].append(metrics["final_val_loss"])
+        if on_epoch and (epoch == 1 or epoch % 4 == 0 or epoch == epochs):
+            on_epoch(metrics)
 
-        if epoch == 1 or epoch % 4 == 0 or epoch == EPOCHS:
-            live.publish(
-                {
-                    "policy_train": {
-                        "status": "running",
-                        "source": source,
-                        "epoch": epoch,
-                        "epochs": EPOCHS,
-                        "loss": epoch_loss,
-                        "val_loss": val_loss,
-                        "loss_history": loss_history,
-                        "val_loss_history": val_loss_history,
-                        "device": device_name,
-                        "episodes_used": n_episodes,
-                        "synth_episodes": synth_count,
-                        "real_episodes": real_count,
-                        "frames_used": n_samples,
-                    }
-                }
-            )
+    checkpoint = {
+        "inputs": INPUTS,
+        "state_dict": model.cpu().state_dict(),
+        "x_mean": x_mean,
+        "x_std": x_std,
+        "y_mean": y_mean,
+        "y_std": y_std,
+        "avg_steps": int(round(float(np.mean([len(ep[1]) for ep in episodes])))),
+    }
+    return checkpoint, metrics
 
-    paths.DATA.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "state_dict": model.cpu().state_dict(),
-            "x_mean": x_mean,
-            "x_std": x_std,
-            "y_mean": y_mean,
-            "y_std": y_std,
-            "avg_steps": avg_steps,
-            "source": source,
-        },
-        paths.POLICY,
-    )
-    meta = {
+
+def train(stop: threading.Event | None = None, source: DataSource = "synth") -> dict[str, Any]:
+    """Train from the panel: record the run and make its checkpoint the active one."""
+    episodes, synth_count, real_count = _load_episodes(source)
+    counts = {
         "source": source,
-        "episodes_used": n_episodes,
+        "episodes_used": len(episodes),
         "synth_episodes": synth_count,
         "real_episodes": real_count,
-        "frames_used": n_samples,
-        "epochs": len(loss_history),
-        "final_loss": loss_history[-1] if loss_history else 0.0,
-        "final_val_loss": val_loss_history[-1] if val_loss_history else 0.0,
-        "loss_history": loss_history,
-        "val_loss_history": val_loss_history,
-        "device": device_name,
-        "trained_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
-    paths.POLICY_META.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
-    live.publish(
-        {
-            "policy_train": {
-                "status": "done",
-                "source": source,
-                "epoch": len(loss_history),
-                "epochs": EPOCHS,
-                "loss": meta["final_loss"],
-                "val_loss": meta["final_val_loss"],
-                "loss_history": loss_history,
-                "val_loss_history": val_loss_history,
-                "device": device_name,
-                "episodes_used": n_episodes,
-                "synth_episodes": synth_count,
-                "real_episodes": real_count,
-                "frames_used": n_samples,
-            }
-        }
+    def publish(status: str, m: dict[str, Any]) -> None:
+        live.publish({"policy_train": {
+            "status": status, "epoch": m["epochs"], "epochs": EPOCHS, "loss": m["final_loss"],
+            "val_loss": m["final_val_loss"], "loss_history": m["loss_history"],
+            "val_loss_history": m["val_loss_history"], "device": m["device"],
+            "frames_used": m["frames_used"], **counts,
+        }})
+
+    checkpoint, metrics = fit(episodes, stop=stop, on_epoch=lambda m: publish("running", m))
+    folder = runs.new_run(f"panel_{source}")
+    torch.save(checkpoint, folder / "policy.pt")
+    paths.POLICY.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(folder / "policy.pt", paths.POLICY)
+    meta = {**counts, **metrics, "run": folder.name, "trained_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    paths.POLICY_META.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    runs.write_manifest(
+        folder,
+        config={"source": source, "seed": 42, "epochs": EPOCHS},
+        data={**counts, "sha256": runs.data_hash(episodes)},
+        training={k: metrics[k] for k in ("final_loss", "final_val_loss", "epochs", "device")},
+        checkpoint="policy.pt",
     )
+    publish("done", metrics)
     return meta
 
 
@@ -253,7 +232,7 @@ def evaluate(
     seed: int | None = None,
     randomization: str = "visual",
 ) -> dict[str, Any]:
-    """Run the trained neural policy closed-loop in MuJoCo (no IK planner) and stream frames."""
+    """Run the trained neural policy in MuJoCo (no IK planner) and stream frames."""
     stop = stop or threading.Event()
     model, ckpt = load_checkpoint()
     n_steps = int(ckpt.get("avg_steps", 393))
@@ -271,7 +250,7 @@ def evaluate(
         for step in range(n_steps):
             if stop.is_set():
                 break
-            pred = predict_step(model, ckpt, obs[:n_joints], obs[n_joints:], step, n_steps)
+            pred = predict_step(model, ckpt, obs[n_joints:], step, n_steps)
             obs, _reward, _terminated, _truncated, _info = env.step(pred)
             max_z = max(max_z, float(env.data.geom("marker").xpos[2]))
 

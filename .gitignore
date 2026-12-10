@@ -31,3 +31,6 @@ __pycache__/
 # Viewer frontend
 node_modules/
 web/dist/
+
+# Experiment runs (manifest, checkpoint, dataset)
+runs/

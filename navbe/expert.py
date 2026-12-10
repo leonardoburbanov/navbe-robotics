@@ -2,6 +2,10 @@
 
 Unlike motion.track (which drives the real arm from a taught grasp), this aims the
 finger pads at the marker and needs nothing from data/, so a seed fully reproduces it.
+
+The wrist angle is a continuous function of where the marker is. The marker looks the
+same turned 180 degrees, so two grasps work; a policy trained on a mix of both learns
+their average, which grasps nothing.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ OPEN_PCT = 40.0  # wide enough to clear the barrel without the jaw sweeping the 
 # ponytail: tuned in sim over 30 seeds. Clearance between the fixed pad and the barrel on the way down.
 CLEARANCE_M = 0.0015
 ROLLS = 181
+ROLL_WINDOW = np.deg2rad(50.0)  # half-width searched around the one branch we always take
 
 
 def plan(model: mujoco.MjModel, data: mujoco.MjData) -> list[dict[str, float]]:
@@ -27,13 +32,16 @@ def plan(model: mujoco.MjModel, data: mujoco.MjData) -> list[dict[str, float]]:
     roll_i = model.joint("wrist_roll").qposadr.item()
     q_rest = motion._parked_qpos(model, data)
     marker = data.geom("marker").xpos.copy()
-    marker_x = data.geom("marker").xmat.reshape(3, 3)[:, 0].copy()  # narrow side
-    marker_y = data.geom("marker").xmat.reshape(3, 3)[:, 1].copy()  # long side
+    narrow = data.geom("marker").xmat.reshape(3, 3)[:, 0].copy()
+    # Same marker either way round: always take the direction pointing away from the robot (+x).
+    if narrow[0] < 0:
+        narrow = -narrow
+    long_side = np.array([-narrow[1], narrow[0], 0.0])
     paper = data.geom("paper").xpos.copy()
     opened = motion._grip_qpos(model, OPEN_PCT)
     closed = motion._hold_qpos(model)
 
-    _solve_grasp(model, data, marker, marker_x)
+    _solve_grasp(model, data, marker, narrow)
     data.qpos[grip_i] = opened
     mujoco.mj_forward(model, data)
     tip = data.site("gripperframe").xpos.copy()
@@ -54,7 +62,7 @@ def plan(model: mujoco.MjModel, data: mujoco.MjData) -> list[dict[str, float]]:
     mujoco.mj_forward(model, data)
     rot = data.body("gripper").xmat.reshape(3, 3)
     rel_pos = rot.T @ (marker - data.body("gripper").xpos)
-    rel_long = rot.T @ marker_y
+    rel_long = rot.T @ long_side
 
     # Place it centred, long side along the sheet's long side (x).
     target = paper[:2].copy()
@@ -67,9 +75,8 @@ def plan(model: mujoco.MjModel, data: mujoco.MjData) -> list[dict[str, float]]:
             data.qpos[:] = place
             data.qpos[roll_i] = candidate
             mujoco.mj_forward(model, data)
-            long_side = data.body("gripper").xmat.reshape(3, 3) @ rel_long
-            # Small penalty so the wrist does not turn further than it has to.
-            scores.append((abs(long_side[0]) - 0.01 * abs(candidate - roll), candidate))
+            # Signed, not abs(): of the two aligned wrist angles, always the same one.
+            scores.append((float((data.body("gripper").xmat.reshape(3, 3) @ rel_long)[0]), candidate))
         wrist = max(scores)[1]
         data.qpos[:] = place
         data.qpos[roll_i] = wrist
@@ -102,16 +109,18 @@ def _solve_grasp(model: mujoco.MjModel, data: mujoco.MjData, marker: np.ndarray,
     data.qpos[model.joint("wrist_flex").qposadr.item()] = 0.5
     if not motion.reach(model, data, marker + [0.0, 0.0, 0.03], PITCH, tol=0.004):
         raise RuntimeError("el marcador está fuera de alcance")
+    # Marker angle as seen from the base; the wrist follows it.
+    relative = np.arctan2(narrow[1], narrow[0]) - np.arctan2(marker[1], marker[0])
+    window = np.clip([relative - ROLL_WINDOW, relative + ROLL_WINDOW], low, high)
     # Wrist roll and position depend on each other; a few rounds converge.
     for _ in range(4):
         scores = []
-        for candidate in np.linspace(low, high, ROLLS):
+        for candidate in np.linspace(*window, ROLLS):
             data.qpos[roll_i] = candidate
             fixed, jaw = _closed_pads(model, data)
             across = (jaw - fixed)[:2]
             across /= np.linalg.norm(across)
-            # Prefer the side where the moving jaw ends up higher, clear of the table.
-            scores.append((abs(float(across @ narrow[:2])) - 2.0 * max(0.0, fixed[2] - jaw[2]), candidate))
+            scores.append((abs(float(across @ narrow[:2])), candidate))
         data.qpos[roll_i] = max(scores)[1]
         fixed, jaw = _closed_pads(model, data)
         closing = jaw - fixed
