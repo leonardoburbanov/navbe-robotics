@@ -5,6 +5,7 @@ import { Step } from "@/components/Step";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiCall } from "@/lib/api";
+import { jpeg } from "@/lib/format";
 import { useAction } from "@/lib/useAction";
 import type { LiveState } from "@/types";
 
@@ -36,7 +37,7 @@ export function Vision({ state, connected }: { state: LiveState; connected: bool
         }
       >
         <Frame
-          src={vision ? `data:image/jpeg;base64,${vision.photo_jpeg}` : null}
+          src={jpeg(vision?.photo_jpeg)}
           alt="foto evaluada"
           fallback={<p className="p-6 text-muted-foreground">Coloca el resaltador sobre la mesa y pulsa evaluar.</p>}
         />

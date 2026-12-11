@@ -19,6 +19,15 @@ class Arm(BaseModel):
     id: str
 
 
+class JointHelp(BaseModel):
+    """How the panel names and explains one joint."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    what: str
+
+
 class RobotSpec(BaseModel):
     """What the rest of the code needs to know about a robot model."""
 
@@ -33,11 +42,15 @@ class RobotSpec(BaseModel):
     rest: dict[str, float]
     follower: Arm
     leader: Arm
+    joint_help: dict[str, JointHelp]
+    gripper_urdf_rad: tuple[float, float]  # URDF gripper angle at 0 (closed) and 100 (open)
 
     @model_validator(mode="after")
     def _joint_names_agree(self) -> RobotSpec:
         if set(self.rest) != set(self.joints):
             raise ValueError("rest must give one value per joint")
+        if set(self.joint_help) != set(self.joints):
+            raise ValueError("joint_help must describe every joint")
         if not set(self.ik_joints) <= set(self.joints):
             raise ValueError("ik_joints must be a subset of joints")
         return self
@@ -49,5 +62,5 @@ def load(robot_id: str) -> RobotSpec:
     return RobotSpec.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
-# ponytail: one active robot, picked at import. Phase 6 adds the selector.
+# ponytail: the backend drives one robot, picked at import. Make it a setting with the second robot.
 ACTIVE = load("so101")

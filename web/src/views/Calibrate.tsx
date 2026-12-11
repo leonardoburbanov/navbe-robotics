@@ -7,11 +7,10 @@ import { Step } from "@/components/Step";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiCall } from "@/lib/api";
+import { jpeg } from "@/lib/format";
+import { useRobot } from "@/lib/robot";
 import { useAction } from "@/lib/useAction";
 import type { LiveState, RobotProfile, SetupStatus } from "@/types";
-
-const ARM_JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"] as const;
-const ALL_JOINTS = [...ARM_JOINTS, "gripper"] as const;
 
 function StatusPill({ done }: { done: boolean }) {
   return done ? (
@@ -37,6 +36,8 @@ export function Calibrate({
   status: SetupStatus | null;
 }) {
   const { run, pending } = useAction();
+  const spec = useRobot();
+  const allJoints = spec?.joints ?? [];
   const [offsets, setOffsets] = useState<Record<string, number>>({});
   const [gripHold, setGripHold] = useState<number>(30);
   const [dirty, setDirty] = useState(false);
@@ -197,7 +198,7 @@ export function Calibrate({
         >
           <p className="text-muted-foreground">
             Ejecuta el comando oficial <span className="font-mono">lerobot-calibrate</span> para el brazo líder (
-            <span className="font-mono">{status?.leader_port ?? "COM3"}</span>). Centra las articulaciones y recorre
+            <span className="font-mono">{spec?.leader.port}</span>). Centra las articulaciones y recorre
             sus topes una sola vez al estrenar el robot.
           </p>
         </Step>
@@ -280,7 +281,7 @@ export function Calibrate({
         }
       >
         <p className="text-muted-foreground">
-          Teleopera con el líder (<span className="font-mono">{status?.leader_port ?? "COM3"}</span>) para mover el
+          Teleopera con el líder (<span className="font-mono">{spec?.leader.port}</span>) para mover el
           follower y el gemelo de MuJoCo a la vez. Si la postura simulada no coincide con la cámara real, ajusta los
           offsets y pulsa <span className="font-mono">Guardar offsets</span>.
         </p>
@@ -289,7 +290,7 @@ export function Calibrate({
           <div className="space-y-1.5">
             <span className="font-mono text-xs text-muted-foreground">Cámara real</span>
             <Frame
-              src={state.photo_jpeg ? `data:image/jpeg;base64,${state.photo_jpeg}` : null}
+              src={jpeg(state.photo_jpeg)}
               alt="Cámara real en espejo"
               fallback={
                 <div className="flex h-full items-center justify-center font-mono text-xs text-muted-foreground">
@@ -309,7 +310,7 @@ export function Calibrate({
               )}
             </div>
             <Frame
-              src={state.sim_jpeg ? `data:image/jpeg;base64,${state.sim_jpeg}` : null}
+              src={jpeg(state.sim_jpeg)}
               alt="Gemelo MuJoCo en espejo"
               fallback={
                 <div className="flex h-full items-center justify-center font-mono text-xs text-muted-foreground">
@@ -333,7 +334,7 @@ export function Calibrate({
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {ALL_JOINTS.map((joint) => {
+              {allJoints.map((joint) => {
                 const key = `${joint}.pos`;
                 const lVal = mirror?.leader?.[key];
                 const fVal = mirror?.follower?.[key];

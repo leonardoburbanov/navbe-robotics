@@ -5,7 +5,7 @@ import threading
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from navbe import health, jobs, serve
+from navbe import health, jobs, paths, serve
 
 
 def _client() -> TestClient:
@@ -45,3 +45,23 @@ def test_failed_preflight_refuses_to_start(monkeypatch) -> None:
     assert response.status_code == 412
     assert "COM4" in response.json()["detail"]
     assert jobs.current()["status"] == "idle"
+
+
+def test_spec_and_pipeline_come_from_the_backend() -> None:
+    client = _client()
+    assert {"id": "so101", "name": "SO-101"} in client.get("/robots").json()
+    spec = client.get("/robots/so101/spec").json()
+    assert list(spec["joint_help"]) == spec["joints"]
+    assert client.get("/robots/nope/spec").status_code == 404
+
+    pipeline = client.get("/robots/so101/pipeline").json()
+    assert [s["id"] for s in pipeline["steps"]] == ["align", "data", "train", "evaluate", "arena", "retrain"]
+    assert pipeline["episodes"] == {"usable": 0, "real": 0}  # empty tmp data folder
+    assert not any(s["done"] for s in pipeline["steps"])
+
+
+def test_experiments_lists_only_runs_with_results() -> None:
+    for name, body in (("a", '{"id": "a", "evaluation": {}}'), ("b", '{"id": "b"}')):
+        (paths.RUNS / name).mkdir(parents=True)
+        (paths.RUNS / name / "manifest.json").write_text(body)
+    assert [r["id"] for r in _client().get("/experiments").json()] == ["a"]

@@ -2,6 +2,7 @@ import { useEffect, type MouseEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { apiCall } from "@/lib/api";
+import { jpeg } from "@/lib/format";
 import { botToast } from "@/lib/botToast";
 import type { CalibPrompt } from "@/types";
 
@@ -73,7 +74,7 @@ export function CalibPanel({ calib }: { calib: CalibPrompt }) {
       </div>
       {calib.photo_jpeg && (
         <img
-          src={`data:image/jpeg;base64,${calib.photo_jpeg}`}
+          src={jpeg(calib.photo_jpeg) ?? undefined}
           alt="foto para calibrar: haz clic en el punto"
           onClick={keys.has("click") ? onPhotoClick : undefined}
           className={`aspect-[4/3] w-full rounded-lg border border-border bg-secondary object-contain ${

@@ -18,6 +18,16 @@ rest:
   wrist_roll: 0.4
   gripper: 42.8
 
+# What the panel shows for each joint.
+joint_help:
+  shoulder_pan: {name: "base (pan)", what: "gira todo el brazo sobre la base, a izquierda y derecha."}
+  shoulder_lift: {name: "hombro (lift)", what: "sube y baja el brazo superior."}
+  elbow_flex: {name: "codo", what: "dobla el antebrazo respecto al brazo superior."}
+  wrist_flex: {name: "muñeca (cabeceo)", what: "inclina la pinza. Con hombro y codo, mantiene la pinza vertical."}
+  wrist_roll: {name: "rolido", what: "gira la pinza sobre su eje para alinearla con el resaltador."}
+  gripper: {name: "pinza", what: "0 es cerrada y 100 abierta, normalizada entre los topes del servo."}
+gripper_urdf_rad: [-0.1, 1.0]
+
 # USB ports and LeRobot calibration ids.
 follower: {port: COM4, id: follower}
 leader: {port: COM3, id: my_awesome_leader_arm}

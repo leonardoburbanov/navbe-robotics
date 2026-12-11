@@ -145,8 +145,71 @@ export type PolicyEvalState = {
   marker_pose?: { x: number; y: number; yaw_deg: number };
 };
 
-/** Top-level console screen. */
-export type View = "journey" | "calibrate" | "vision" | "monitor" | "train" | "settings";
+/** Console screen, also the URL hash. */
+export type View =
+  | "journey"
+  | "calibrate"
+  | "vision"
+  | "settings"
+  | "sim"
+  | "data"
+  | "train"
+  | "eval"
+  | "monitor"
+  | "experiments"
+  | "health";
+
+/** configs/robots/<id>.yaml, from GET /robots/{id}/spec. */
+export type RobotSpec = {
+  id: string;
+  name: string;
+  urdf: string;
+  joints: string[];
+  rest: Record<string, number>;
+  follower: { port: string };
+  leader: { port: string };
+  joint_help: Record<string, { name: string; what: string }>;
+  gripper_urdf_rad: [number, number];
+};
+
+/** Progress computed by the server, from GET /robots/{id}/pipeline. */
+export type Pipeline = {
+  setup: Record<"openrouter" | "profile" | "calib" | "tips" | "grasp", boolean>;
+  episodes: { usable: number; real: number };
+  steps: { id: string; label: string; hint: string; done: boolean; view: View }[];
+};
+
+/** Live readings from the in-motion monitors. */
+export type HealthState = {
+  fault: string | null;
+  time?: string;
+  hottest_joint?: string;
+  temp_c?: number;
+  tracking_error_deg?: number;
+};
+
+/** One preflight check from GET /health/preflight. */
+export type Check = { name: string; ok: boolean; detail: string; blocking: boolean };
+
+/** One finished job from GET /jobs/history. */
+export type JobRecord = {
+  id: string;
+  name: string;
+  started: string;
+  seconds: number;
+  status: "ok" | "failed" | "cancelled";
+  error: string | null;
+};
+
+/** The parts of a run manifest the Experiments view shows. */
+export type Experiment = {
+  id: string;
+  created: string;
+  code: { commit: string | null; uncommitted_changes: boolean };
+  config: { name: string; seed: number };
+  data: { successful_episodes: number; attempted: number };
+  evaluation: Record<string, { episodes: number; successes: number; success_rate: number; ci95: [number, number] }>;
+};
 
 /** Live state pushed by navbe.live, navbe.watch and navbe.serve. */
 export type LiveState = {
@@ -190,4 +253,5 @@ export type LiveState = {
   train?: TrainState;
   policy_train?: PolicyTrainState;
   policy_eval?: PolicyEvalState;
+  health?: HealthState;
 };
